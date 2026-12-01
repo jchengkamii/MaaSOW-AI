@@ -8,6 +8,10 @@ import {
 } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import {
+  ArrowUp,
+  RefreshCw,
+  RotateCcw,
+  Square,
   Archive,
   ArchiveRestore,
   Bot,
@@ -23,6 +27,8 @@ import { ContextMenu, useContextMenu, type MenuItem } from '@/components/Context
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import {
+  getAiUsage,
+  type AiUsage,
   getAiSettings,
   getAiCatalog,
   saveAiSettings,
@@ -30,6 +36,7 @@ import {
   type AiSettings,
   type AiPreset,
   type AiRun,
+  type AiTurn,
   type Completion,
   type OptionValue,
 } from '@/services/aiAutomation';
@@ -100,43 +107,26 @@ const CNY_PER_USD = 6.7075;
 const CNY_RATE_DATE = '2026-11-27';
 
 function CompletionMessage({ result }: { result: Completion }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   if (result.type === 'error') {
     return (
-      <p role="alert" className="text-sm text-text-primary">
-        {t('ai.errors.' + result.code, {
-          defaultValue: t('ai.errors.workerFailed'),
-        })}
+      <p className="text-sm font-medium text-error" role="alert">
+        {t('ai.errors.' + result.code, { defaultValue: t('ai.errors.workerFailed') })}
       </p>
     );
   }
-  const spent = result.spent_usd;
   return (
-    <div className="space-y-1 text-sm text-text-primary">
-      <p className="font-medium">
-        {result.ok
-          ? t('ai.success')
-          : t('ai.status.' + result.status, {
-              defaultValue: t('ai.status.failed'),
-            })}
-      </p>
-      {result.message && (
-        <p className="whitespace-pre-wrap break-words text-text-secondary">{result.message}</p>
+    <div className="space-y-1.5">
+      {(!result.ok || !result.message) && (
+        <p className="text-sm font-medium text-text-primary">
+          {result.ok
+            ? t('ai.success')
+            : t('ai.status.' + result.status, { defaultValue: t('ai.status.failed') })}
+        </p>
       )}
-      {typeof spent === 'number' && (
-        <p
-          title={t('ai.exchangeRate', { rate: CNY_PER_USD, date: CNY_RATE_DATE })}
-          className="text-xs text-text-secondary"
-        >
-          {t('ai.spent', {
-            amount: new Intl.NumberFormat(i18n.language, {
-              style: 'currency',
-              currency: 'CNY',
-              currencyDisplay: 'narrowSymbol',
-              maximumFractionDigits: 4,
-            }).format(spent * CNY_PER_USD),
-            count: result.api_requests ?? 0,
-          })}
+      {result.message && (
+        <p className="whitespace-pre-wrap text-[15px] leading-7 text-text-primary [overflow-wrap:anywhere]">
+          {result.message}
         </p>
       )}
     </div>
@@ -149,6 +139,99 @@ function ProbeResult() {
   return result && mode === 'probe' ? <CompletionMessage result={result} /> : null;
 }
 
+function UsageStatistics({ running }: { running: boolean }) {
+  const { t, i18n } = useTranslation();
+  const [usage, setUsage] = useState<AiUsage | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError(false);
+    getAiUsage()
+      .then((summary) => {
+        if (current) setUsage(summary);
+      })
+      .catch(() => {
+        if (current) setError(true);
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [refresh, running]);
+
+  const currency = new Intl.NumberFormat(i18n.language, {
+    style: 'currency',
+    currency: 'CNY',
+    currencyDisplay: 'narrowSymbol',
+    maximumFractionDigits: 6,
+  });
+  const rate = t('ai.exchangeRate', { rate: CNY_PER_USD, date: CNY_RATE_DATE });
+
+  return (
+    <section
+      className="mt-5 space-y-3 rounded-xl border border-border bg-bg-secondary p-4"
+      aria-labelledby="ai-usage-title"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 id="ai-usage-title" className="text-sm font-semibold text-text-primary">
+          {t('ai.usageTitle')}
+        </h3>
+        <button
+          type="button"
+          className="grid size-8 place-items-center rounded-lg text-text-secondary hover:bg-bg-hover disabled:opacity-40"
+          aria-label={t('ai.usageRefresh')}
+          title={t('ai.usageRefresh')}
+          disabled={loading}
+          onClick={() => setRefresh((value) => value + 1)}
+        >
+          <RefreshCw aria-hidden="true" className="size-4" />
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-text-secondary">
+          {t('ai.usageFailed')}
+        </p>
+      )}
+      {!usage && loading && <p className="text-sm text-text-secondary">{t('ai.usageLoading')}</p>}
+      {usage && (
+        <>
+          <dl className="grid grid-cols-2 gap-3 rounded-lg bg-bg-primary p-3">
+            <div>
+              <dt className="text-xs text-text-secondary">{t('ai.usageTotal')}</dt>
+              <dd
+                className="mt-1 text-lg font-semibold tabular-nums text-text-primary"
+                title={rate}
+              >
+                {currency.format(usage.estimated_usd * CNY_PER_USD)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-text-secondary">{t('ai.usageCalls')}</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums text-text-primary">
+                {new Intl.NumberFormat(i18n.language).format(usage.requests)}
+              </dd>
+            </div>
+          </dl>
+          {usage.pending_requests > 0 && (
+            <p className="text-xs leading-5 text-text-secondary">
+              {t('ai.usagePending', {
+                count: usage.pending_requests,
+                amount: currency.format(usage.reserved_usd * CNY_PER_USD),
+              })}
+            </p>
+          )}
+          <p className="text-xs leading-5 text-text-secondary">{rate}</p>
+        </>
+      )}
+    </section>
+  );
+}
 export function AiSettingsSection() {
   const { t } = useTranslation();
   const start = useAiAutomation((state) => state.start);
@@ -354,6 +437,7 @@ export function AiSettingsSection() {
         </p>
       )}
       {!dirty && !feedback && <ProbeResult />}
+      <UsageStatistics running={Boolean(active)} />
     </section>
   );
 }
@@ -456,7 +540,10 @@ function RunHistory({
   const archived = runs.filter((run) => run.archived);
 
   function renderRun(run: AiRun) {
-    const title = run.labelKey ? t(run.labelKey) : run.summary?.split('\n')[0] || t('ai.taskTitle');
+    const first = run.previousTurns?.[0] ?? run;
+    const title = first.labelKey
+      ? t(first.labelKey)
+      : first.summary?.split('\n')[0] || t('ai.taskTitle');
     const result = run.result;
     let status = 'ai.interrupted';
     if (result) {
@@ -579,10 +666,78 @@ function RunHistory({
   );
 }
 
+function RunExchange({ turn, active }: { turn: AiTurn; active: boolean }) {
+  const { t } = useTranslation();
+  const liveError = active && turn.events.find((event) => event.type === 'error');
+  const bubble =
+    'ml-auto w-fit max-w-[88%] rounded-2xl rounded-br-md border border-[color-mix(in_srgb,#4285ca_22%,var(--color-border))] bg-[color-mix(in_srgb,#4285ca_15%,var(--color-bg-primary))] px-4 py-2.5 text-text-primary sm:max-w-[78%]';
+
+  return (
+    <>
+      <li className={bubble} aria-label={t('ai.you')}>
+        <p className="whitespace-pre-wrap text-[15px] leading-7 [overflow-wrap:anywhere]">
+          {turn.labelKey ? t(turn.labelKey) : turn.summary}
+        </p>
+        {turn.preset && <PresetDetails preset={turn.preset} />}
+      </li>
+      {turn.followUps?.map((entry) => (
+        <li key={entry.id} className={bubble} aria-label={t('ai.followUpTitle')}>
+          <p className="whitespace-pre-wrap text-[15px] leading-7 [overflow-wrap:anywhere]">
+            {entry.text}
+          </p>
+          {!entry.applied && (
+            <p className="mt-1 text-xs text-text-secondary">
+              {t(active ? 'ai.followUpQueued' : 'ai.followUpUnused')}
+            </p>
+          )}
+        </li>
+      ))}
+      {liveError && (
+        <li className="mr-auto max-w-[94%] text-sm text-text-secondary">
+          <CompletionMessage result={liveError} />
+        </li>
+      )}
+      {turn.events.length > 0 && (
+        <li className="mr-auto max-w-[94%] text-sm text-text-secondary">
+          <details
+            key={active ? 'running' : 'finished'}
+            className="max-w-xl rounded-lg border border-border bg-bg-secondary px-3 py-2 text-text-secondary"
+          >
+            <summary className="cursor-pointer text-xs font-medium">
+              {t('ai.progress')} · {turn.events.length}
+            </summary>
+            <ol className="mt-1.5 max-h-56 space-y-1 overflow-y-auto border-l border-border pl-2">
+              {turn.events.map((event, index) => (
+                <li key={index} className="mr-4 px-2 py-1">
+                  {event.type === 'progress' ? (
+                    <p className="whitespace-pre-wrap break-words text-sm text-text-primary">
+                      {event.message}
+                    </p>
+                  ) : (
+                    <CompletionMessage result={event} />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </details>
+        </li>
+      )}
+      {turn.result && (
+        <li className="mr-auto max-w-[94%] py-1" aria-label={t('ai.assistant')}>
+          <CompletionMessage result={turn.result} />
+        </li>
+      )}
+      {!turn.result && !active && (
+        <li className="mr-auto max-w-[94%] text-sm text-text-secondary">{t('ai.interrupted')}</li>
+      )}
+    </>
+  );
+}
 function AiTaskPanel({ compact }: { compact: boolean }) {
   const { t } = useTranslation();
   const active = useAiAutomation((state) => state.active);
   const activeRunId = useAiAutomation((state) => state.activeRunId);
+  const activeSessionId = useAiAutomation((state) => state.activeSessionId);
   const selectedRunId = useAiAutomation((state) => state.selectedRunId);
   const runs = useAiAutomation((state) => state.runs);
   const draft = useAiAutomation((state) => state.draft);
@@ -592,6 +747,17 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
   const stopping = useAiAutomation((state) => state.stopping);
   const start = useAiAutomation((state) => state.start);
   const stop = useAiAutomation((state) => state.stop);
+  const followUpAvailable = useAiAutomation((state) => state.followUpAvailable);
+  const sendingFollowUp = useAiAutomation((state) => state.sendingFollowUp);
+  const sendFollowUp = useAiAutomation((state) => state.sendFollowUp);
+  const [followUpDraft, setFollowUpDraft] = useState({
+    sessionId: null as string | null,
+    text: '',
+  });
+  const [followUpError, setFollowUpError] = useState({
+    sessionId: null as string | null,
+    code: '',
+  });
   const maaBusy = useAppStore((state) => state.instances.some((instance) => instance.isRunning));
   const updating = useAppStore((state) => state.installStatus === 'installing');
   const openSettings = useAppStore((state) => state.setCurrentPage);
@@ -637,9 +803,9 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [selectedRun?.id, selectedRun?.result]);
+  }, [selectedRun?.id, selectedRun?.sessionId, selectedRun?.followUps, selectedRun?.result]);
 
-  const preset = catalog.find((item) => item.id === presetId);
+  const preset = selectedRun ? undefined : catalog.find((item) => item.id === presetId);
   const endpoint = settings?.base_url.trim().replace(/\/+$/, '') ?? '';
   const providerModels = modelsByEndpoint[endpoint];
   const defaultModel = settings?.model ?? '';
@@ -662,8 +828,21 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
   });
   const canSend = !busy && !invalid && supportedModel && (!!preset || !!goal.trim());
   const isRunning = active && active !== 'probe';
+  const activeModel = runs.find((run) => run.id === activeRunId)?.model || model;
   const showingActiveRun = selectedRun?.id === activeRunId && !selectedRun?.result;
-  const liveError = showingActiveRun && selectedRun?.events.find((event) => event.type === 'error');
+  const editingFollowUp = showingActiveRun && active === 'run';
+  const followUpText = followUpDraft.sessionId === activeSessionId ? followUpDraft.text : '';
+  const canSendFollowUp =
+    editingFollowUp &&
+    followUpAvailable &&
+    !stopping &&
+    !sendingFollowUp &&
+    Boolean(followUpText.trim());
+  useEffect(() => {
+    if (editingFollowUp && followUpAvailable && document.activeElement === document.body) {
+      goalInput.current?.focus();
+    }
+  }, [editingFollowUp, followUpAvailable]);
 
   function openDraft(id?: string) {
     newTask(id);
@@ -675,6 +854,11 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
   }
 
   function handleGoalKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Escape' && showingActiveRun && !stopping && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void stop();
+      return;
+    }
     if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -684,9 +868,33 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
       const { value, selectionStart, selectionEnd, maxLength } = input;
       if (value.length - (selectionEnd - selectionStart) >= maxLength) return;
       input.setRangeText('\n', selectionStart, selectionEnd, 'end');
-      updateDraft({ goal: input.value });
-    } else if (canSend && !event.repeat) {
+      if (editingFollowUp) {
+        setFollowUpDraft({ sessionId: activeSessionId, text: input.value });
+      } else {
+        updateDraft({ goal: input.value });
+      }
+    } else if ((editingFollowUp ? canSendFollowUp : canSend) && !event.repeat) {
       input.form?.requestSubmit();
+    }
+  }
+
+  async function submitFollowUp(event: FormEvent) {
+    event.preventDefault();
+    if (!canSendFollowUp || !activeSessionId) return;
+    const sessionId = activeSessionId;
+    setFollowUpError({ sessionId, code: '' });
+    try {
+      await sendFollowUp(followUpText);
+      setFollowUpDraft((draft) =>
+        draft.sessionId === sessionId && draft.text === followUpText
+          ? { sessionId, text: '' }
+          : draft,
+      );
+    } catch (error) {
+      setFollowUpError({
+        sessionId,
+        code: typeof error === 'string' ? error : 'followUpUnavailable',
+      });
     }
   }
 
@@ -708,6 +916,7 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
       model: model || undefined,
       summary,
       preset,
+      continueRunId: selectedRun?.id,
     });
     updateDraft({ goal: '', presetId: '', options: {} });
   }
@@ -740,17 +949,20 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
           <summary className="cursor-pointer text-xs font-medium text-text-secondary">
             {t('ai.preset')}
           </summary>
-          {catalog.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={item.id === presetId && !selectedRun}
-              className="block w-full rounded-md px-2 py-1.5 text-left text-sm text-text-primary hover:bg-bg-hover aria-pressed:bg-bg-hover"
-              onClick={() => openDraft(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          <ul className="space-y-0.5">
+            {catalog.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  aria-pressed={item.id === presetId && !selectedRun}
+                  className="block w-full truncate rounded-md px-2 py-1.5 text-left text-sm text-text-primary hover:bg-bg-hover aria-pressed:bg-bg-hover"
+                  onClick={() => openDraft(item.id)}
+                >
+                  {item.label}
+                </button>
+              </li>
+            ))}
+          </ul>
           {!catalog.length && !catalogError && (
             <p className="px-2 py-1 text-xs text-text-secondary">{t('ai.loadingPresets')}</p>
           )}
@@ -800,16 +1012,6 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
             <button className={buttonStyle} type="button" onClick={() => openSettings('settings')}>
               {t('ai.openSettings')}
             </button>
-            {isRunning && (
-              <button
-                className={buttonStyle}
-                type="button"
-                disabled={stopping}
-                onClick={() => void stop()}
-              >
-                {t(stopping ? 'ai.stopping' : 'ai.stop')}
-              </button>
-            )}
           </div>
         </header>
         {selectedRun ? (
@@ -818,60 +1020,18 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
             role="log"
             aria-label={t('ai.progress')}
             className={
-              'min-h-0 flex-1 space-y-2 overflow-y-auto p-3' + (compact ? ' max-h-[24rem]' : '')
+              'min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-6 sm:px-7 ' +
+              (compact ? ' max-h-[24rem]' : '')
             }
           >
-            <li className="ml-4 rounded-md bg-bg-secondary p-2">
-              <p className="mb-1 text-xs font-medium text-text-secondary">{t('ai.you')}</p>
-              <p className="whitespace-pre-wrap break-words text-sm text-text-primary">
-                {selectedRun.labelKey ? t(selectedRun.labelKey) : selectedRun.summary}
-              </p>
-              {selectedRun.preset && <PresetDetails preset={selectedRun.preset} />}
-              {selectedRun.model && (
-                <p className="mt-1 break-all text-xs text-text-secondary">
-                  {t('ai.modelForRun')} · {selectedRun.model}
-                </p>
-              )}
-            </li>
-            {liveError && (
-              <li className="mr-4 px-2 py-1">
-                <CompletionMessage result={liveError} />
-              </li>
-            )}
-            {selectedRun.events.length > 0 && (
-              <li className="mr-4 px-2 py-1">
-                <details
-                  key={selectedRun.id + (showingActiveRun ? ':running' : ':finished')}
-                  className="rounded-md bg-bg-secondary px-2.5 py-1.5 text-text-secondary"
-                >
-                  <summary className="cursor-pointer text-xs font-medium">
-                    {t('ai.progress')} · {selectedRun.events.length}
-                  </summary>
-                  <ol className="mt-1.5 max-h-56 space-y-1 overflow-y-auto border-l border-border pl-2">
-                    {selectedRun.events.map((event, index) => (
-                      <li key={index} className="mr-4 px-2 py-1">
-                        {event.type === 'progress' ? (
-                          <p className="whitespace-pre-wrap break-words text-sm text-text-primary">
-                            {event.message}
-                          </p>
-                        ) : (
-                          <CompletionMessage result={event} />
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                </details>
-              </li>
-            )}
-            {selectedRun.result && (
-              <li className="mr-4 border-t border-border px-2 py-2">
-                <p className="mb-1 text-xs font-medium text-text-secondary">{t('ai.assistant')}</p>
-                <CompletionMessage result={selectedRun.result} />
-              </li>
-            )}
-            {!selectedRun.result && selectedRun.id !== activeRunId && (
-              <li className="mr-4 px-2 py-1 text-sm text-text-secondary">{t('ai.interrupted')}</li>
-            )}
+            {selectedRun.previousTurns?.map((turn, index) => (
+              <RunExchange key={turn.sessionId ?? index} turn={turn} active={false} />
+            ))}
+            <RunExchange
+              key={selectedRun.sessionId ?? selectedRun.id}
+              turn={selectedRun}
+              active={showingActiveRun}
+            />
           </ol>
         ) : (
           <div className="flex min-h-20 flex-1 flex-col justify-center gap-2 px-4 py-6 sm:px-6">
@@ -880,143 +1040,223 @@ function AiTaskPanel({ compact }: { compact: boolean }) {
           </div>
         )}
         <form
-          className="max-h-[55vh] shrink-0 space-y-2 overflow-y-auto border-t border-border bg-bg-secondary px-3 py-3"
-          onSubmit={submit}
+          className="border-t border-border px-3 py-3 sm:px-5"
+          onSubmit={editingFollowUp ? submitFollowUp : submit}
         >
-          {preset && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-text-primary">{preset.label}</span>
-              <button
-                className={buttonStyle}
-                type="button"
-                onClick={() => updateDraft({ presetId: '', options: {} })}
-              >
-                {t('ai.clearPreset')}
-              </button>
-              <PresetDetails preset={preset} />
-            </div>
-          )}
-          {controls.length > 0 && (
-            <div className="flex flex-wrap items-start gap-2">
-              {controls.map((option) =>
-                option.type === 'queues' ? (
-                  <fieldset
-                    key={option.key}
-                    className="rounded-md border border-border px-2 pb-2"
-                    disabled={busy}
-                  >
-                    <legend className="text-xs text-text-secondary">{option.label}</legend>
-                    <div className="flex gap-2">
-                      {Array.from(
-                        { length: option.max - option.min + 1 },
-                        (_, i) => i + option.min,
-                      ).map((queue) => {
-                        const value = values[option.key];
-                        const queues = Array.isArray(value) ? value : [];
-                        const checked = queues.includes(queue);
-                        return (
-                          <label
-                            key={queue}
-                            className="flex items-center gap-1 text-sm text-text-primary"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setOption(
-                                  option.key,
-                                  checked
-                                    ? queues.filter((item) => item !== queue)
-                                    : [...queues, queue].sort((a, b) => a - b),
-                                )
-                              }
-                            />
-                            {queue}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </fieldset>
-                ) : (
-                  <label key={option.key} className="space-y-1 text-xs text-text-secondary">
-                    <span className="block">{option.label}</span>
-                    <input
-                      className={inputStyle + ' w-24'}
-                      type="number"
-                      min={option.min}
-                      max={option.max}
-                      value={String(values[option.key])}
-                      disabled={busy}
-                      required
-                      onChange={(event) =>
-                        setOption(
-                          option.key,
-                          event.target.value === '' ? NaN : Number(event.target.value),
-                        )
-                      }
-                    />
-                  </label>
-                ),
-              )}
-            </div>
-          )}
-          <label className="block space-y-1 text-sm text-text-secondary">
-            <span>{t(preset ? 'ai.goal' : 'ai.taskGoal')}</span>
-            <textarea
-              ref={goalInput}
-              className={inputStyle + ' min-h-14 resize-y'}
-              rows={2}
-              maxLength={800}
-              value={goal}
-              onChange={(event) => updateDraft({ goal: event.target.value })}
-              onKeyDown={handleGoalKeyDown}
-              aria-describedby="ai-compose-shortcuts"
-              placeholder={t(preset ? 'ai.goalPlaceholder' : 'ai.taskGoalPlaceholder')}
-            />
-          </label>
-          <p id="ai-compose-shortcuts" className="text-xs text-text-secondary">
-            {t('ai.composeShortcuts')}
-          </p>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-2">
-              <button className={primaryStyle} type="submit" disabled={!canSend}>
-                {t('ai.run')}
-              </button>
-              <button
-                className={buttonStyle}
-                type="button"
-                disabled={busy}
-                onClick={() => void start('replay', { labelKey: 'ai.replay' })}
-              >
-                {t('ai.replay')}
-              </button>
-            </div>
-            <label className="ml-auto flex max-w-full items-center gap-2 text-xs text-text-secondary">
-              <span className="shrink-0">{t('ai.modelForRun')}</span>
-              <select
-                className={inputStyle + ' min-w-0 max-w-56'}
-                value={model}
-                disabled={busy || !modelOptions.length}
-                onChange={(event) => updateDraft({ model: event.target.value })}
-              >
-                {!modelOptions.length && <option value="">{t('ai.selectModelInSettings')}</option>}
-                {!supportedModel && (
-                  <option value={model} disabled>
-                    {model}
-                  </option>
+          <div className="mx-auto max-w-4xl space-y-2.5">
+            {!editingFollowUp && (
+              <>
+                {preset && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-text-primary">{preset.label}</span>
+                    <button
+                      className={buttonStyle}
+                      type="button"
+                      onClick={() => updateDraft({ presetId: '', options: {} })}
+                    >
+                      {t('ai.clearPreset')}
+                    </button>
+                    <PresetDetails preset={preset} />
+                  </div>
                 )}
-                {modelOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </label>
+                {controls.length > 0 && (
+                  <div className="flex flex-wrap items-start gap-2">
+                    {controls.map((option) =>
+                      option.type === 'queues' ? (
+                        <fieldset
+                          key={option.key}
+                          className="rounded-md border border-border px-2 pb-2"
+                          disabled={busy}
+                        >
+                          <legend className="text-xs text-text-secondary">{option.label}</legend>
+                          <div className="flex gap-2">
+                            {Array.from(
+                              { length: option.max - option.min + 1 },
+                              (_, i) => i + option.min,
+                            ).map((queue) => {
+                              const value = values[option.key];
+                              const queues = Array.isArray(value) ? value : [];
+                              const checked = queues.includes(queue);
+                              return (
+                                <label
+                                  key={queue}
+                                  className="flex items-center gap-1 text-sm text-text-primary"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setOption(
+                                        option.key,
+                                        checked
+                                          ? queues.filter((item) => item !== queue)
+                                          : [...queues, queue].sort((a, b) => a - b),
+                                      )
+                                    }
+                                  />
+                                  {queue}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </fieldset>
+                      ) : (
+                        <label key={option.key} className="space-y-1 text-xs text-text-secondary">
+                          <span className="block">{option.label}</span>
+                          <input
+                            className={inputStyle + ' w-24'}
+                            type="number"
+                            min={option.min}
+                            max={option.max}
+                            value={String(values[option.key])}
+                            disabled={busy}
+                            required
+                            onChange={(event) =>
+                              setOption(
+                                option.key,
+                                event.target.value === '' ? NaN : Number(event.target.value),
+                              )
+                            }
+                          />
+                        </label>
+                      ),
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+            <div className="rounded-2xl border border-border bg-bg-secondary focus-within:border-blue-500/60">
+              <textarea
+                ref={goalInput}
+                className="block max-h-52 min-h-16 w-full resize-y rounded-t-2xl bg-transparent px-4 pb-1 pt-3 text-[15px] leading-6 text-text-primary placeholder:text-text-tertiary focus:outline-none disabled:opacity-60"
+                rows={2}
+                maxLength={800}
+                value={editingFollowUp ? followUpText : goal}
+                disabled={editingFollowUp && (followUpAvailable !== true || stopping)}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  if (editingFollowUp) setFollowUpDraft({ sessionId: activeSessionId, text });
+                  else updateDraft({ goal: text });
+                }}
+                onKeyDown={handleGoalKeyDown}
+                aria-label={t(editingFollowUp ? 'ai.followUpTitle' : 'ai.taskGoal')}
+                aria-describedby="ai-compose-shortcuts"
+                placeholder={
+                  editingFollowUp
+                    ? t(
+                        followUpAvailable === true
+                          ? 'ai.followUpPlaceholder'
+                          : followUpAvailable === false
+                            ? 'ai.followUpFixed'
+                            : 'ai.followUpPreparing',
+                      )
+                    : t(
+                        selectedRun
+                          ? 'ai.continuePlaceholder'
+                          : preset
+                            ? 'ai.goalPlaceholder'
+                            : 'ai.taskGoalPlaceholder',
+                      )
+                }
+              />
+              <span id="ai-compose-shortcuts" className="sr-only">
+                {t(editingFollowUp ? 'ai.followUpShortcuts' : 'ai.composeShortcuts')}
+              </span>
+              <div className="flex min-h-12 items-center justify-between gap-3 px-3 pb-2 pt-1">
+                <div className="min-w-0 flex-1">
+                  {isRunning ? (
+                    <span
+                      className="block truncate px-1.5 text-sm font-medium text-text-primary"
+                      title={activeModel}
+                    >
+                      {activeModel}
+                    </span>
+                  ) : (
+                    <select
+                      className="max-w-full min-w-0 cursor-pointer truncate rounded-md bg-transparent px-1.5 py-1 text-sm font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-default"
+                      aria-label={t('ai.model')}
+                      value={model}
+                      disabled={busy || !modelOptions.length}
+                      onChange={(event) => updateDraft({ model: event.target.value })}
+                    >
+                      {!modelOptions.length && (
+                        <option value="">{t('ai.selectModelInSettings')}</option>
+                      )}
+                      {!supportedModel && (
+                        <option value={model} disabled>
+                          {model}
+                        </option>
+                      )}
+                      {modelOptions.map((item) => (
+                        <option key={item} value={item}>
+                          {item}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {!isRunning && (
+                    <button
+                      type="button"
+                      className="grid size-8 place-items-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-35"
+                      disabled={busy}
+                      aria-label={t('ai.replay')}
+                      title={t('ai.replay')}
+                      onClick={() =>
+                        void start('replay', {
+                          labelKey: 'ai.replay',
+                          continueRunId: selectedRun?.id,
+                        })
+                      }
+                    >
+                      <RotateCcw aria-hidden="true" className="size-4" />
+                    </button>
+                  )}
+                  {(!isRunning || (editingFollowUp && followUpAvailable === true)) && (
+                    <button
+                      type="submit"
+                      className="grid size-9 place-items-center rounded-xl bg-blue-700 text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-default disabled:bg-blue-700/30"
+                      disabled={editingFollowUp ? !canSendFollowUp : !canSend}
+                      aria-label={t(editingFollowUp ? 'ai.sendFollowUp' : 'ai.sendMessage')}
+                      title={t(editingFollowUp ? 'ai.sendFollowUp' : 'ai.sendMessage')}
+                    >
+                      <ArrowUp aria-hidden="true" className="size-[19px]" strokeWidth={2.25} />
+                    </button>
+                  )}
+                  {isRunning && (
+                    <button
+                      type="button"
+                      className="grid size-9 place-items-center rounded-xl bg-[#284766] text-white transition-colors hover:bg-[#203850] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50"
+                      disabled={stopping}
+                      aria-label={t(stopping ? 'ai.interrupting' : 'ai.interrupt')}
+                      title={t(stopping ? 'ai.interrupting' : 'ai.interrupt')}
+                      onClick={() => void stop()}
+                    >
+                      <Square aria-hidden="true" className="size-3.5 fill-current" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+            {editingFollowUp ? (
+              followUpError.sessionId === activeSessionId &&
+              followUpError.code && (
+                <p role="alert" className="text-sm text-error">
+                  {t('ai.errors.' + followUpError.code, {
+                    defaultValue: t('ai.errors.followUpUnavailable'),
+                  })}
+                </p>
+              )
+            ) : (
+              <>
+                {!supportedModel && (
+                  <p className="text-xs text-text-secondary">{t('ai.errors.invalidModel')}</p>
+                )}
+                {maaBusy && <p className="text-sm text-text-secondary">{t('ai.errors.maaBusy')}</p>}
+              </>
+            )}
           </div>
-          {!supportedModel && (
-            <p className="text-xs text-text-secondary">{t('ai.errors.invalidModel')}</p>
-          )}
-          {maaBusy && <p className="text-sm text-text-secondary">{t('ai.errors.maaBusy')}</p>}
         </form>
       </div>
     </section>

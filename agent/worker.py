@@ -33,6 +33,7 @@ def execute(
     on_result=None,
     on_engine=None,
     external_stop=None,
+    case_parameters: dict | None = None,
 ) -> int:
     started = time.monotonic()
     try:
@@ -86,6 +87,8 @@ def execute(
                 on_progress(message)
 
         log(f"开始执行：{case.name}")
+        if case_parameters:
+            case = replace(case, parameters={**(case.parameters or {}), **case_parameters})
         engine = AutomationEngine(log=log, auto_stamina=auto_stamina)
         if external_stop is not None:
             engine.stop_event = external_stop

@@ -2,6 +2,26 @@
   "version": 1,
   "presets": [
     {
+      "id": "demon_chronicle",
+      "label": "诛妖行纪自动挑战",
+      "category": "日常玩法",
+      "description": "在工作台输入「诛妖行纪」，由已配置的 AI 根据战场状态选择优先目标和车道，本地视觉负责瞄准与横移。",
+      "goal": "诛妖行纪",
+      "requires_api": true,
+      "case_id": "demon_chronicle",
+      "options": [],
+      "prerequisites": [
+        "微信九霄仙府小程序已打开，停留在诛妖行纪的选关、战斗或结算界面。"
+      ],
+      "steps": [
+        "进入挑战中的关卡",
+        "用本地视觉识别增员球、数字门和小怪并精确横移",
+        "确认通关并继续挑战"
+      ],
+      "completion": "确认当前活动页面已无挑战中关卡。",
+      "on_failure": "尝试再次挑战一次。仍然失败时停止，并显示关卡和已完成数量。"
+    },
+    {
       "id": "radar_clear_monsters",
       "label": "执事堂：清理妖兽一条",
       "category": "每日任务",

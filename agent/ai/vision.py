@@ -223,6 +223,27 @@ class VisionClient:
             raise InvalidModelAction("模型未返回允许的画面动作")
         return result["choice"]
 
+    def reply(self, instruction: str, context: str) -> str:
+        result = self._complete(
+            None, instruction, context,
+            {"reply": {"type": "string"}},
+            {"reply": "你好，我可以回答你的问题。"},
+        )
+        reply = result["reply"].strip()
+        if not reply:
+            raise InvalidModelAction("模型没有返回可显示的文字回复。")
+        return reply
+
+    def review(self, instruction: str, context: str, options: dict[str, tuple[str, ...]]) -> dict[str, str]:
+        properties = {name: {"type": "string", "enum": list(choices)} for name, choices in options.items()}
+        properties.update(summary={"type": "string"}, next_step={"type": "string"})
+        example = {name: choices[0] for name, choices in options.items()}
+        example.update(summary="任务在进入下一画面前停下。", next_step="先确认当前入口，再执行下一步。")
+        result = self._complete(None, instruction, context, properties, example)
+        if any(result.get(name) not in choices for name, choices in options.items()):
+            raise InvalidModelAction("复盘结果包含未支持的策略选项。")
+        return result
+
     def decide(self, image: Image.Image, instruction: str, context: str, actions: list[str]) -> dict[str, str]:
         result = self._complete(image, instruction, context, {
             "action": {"type": "string", "enum": actions},

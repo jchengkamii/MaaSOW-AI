@@ -7,7 +7,8 @@ import numpy as np
 from maa.pipeline import JOCR, JRecognitionType
 from maa.tasker import Tasker
 
-from .vision import WIDTH, apply_gate_values, choose_lane, lane_x, observe
+from .strategy import StrategyAdvisor
+from .vision import NUMBER_PATTERNS, WIDTH, aim_point, apply_gate_values, choose_lane, observe
 
 
 TITLE = {"诛妖行纪", "下山诛妖"}
@@ -18,8 +19,16 @@ CONTINUE = ("下一关", "继续挑战", "返回活动", "返回", "继续", "�
 
 
 class Chronicle:
-    def __init__(self, engine):
+    def __init__(self, engine, strategy_client=None, review_plan=None, report_settlement=None):
         self.engine = engine
+        self.advisor = (StrategyAdvisor(strategy_client, engine.log, review_plan.describe() if review_plan else "")
+                        if strategy_client is not None else None)
+        self.report_settlement = report_settlement
+        self.priority = review_plan.priority if review_plan else None
+        self.aim_deadband, self.drag_scale = {
+            "precise": (5, .70),
+            "steady": (9, .62),
+        }.get(review_plan.alignment if review_plan else None, (7, .79))
         self.controller = engine._controller_for("game")
         engine.reload_resources()
         self.tasker = Tasker()
@@ -55,7 +64,7 @@ class Chronicle:
         x = width // 2
         y = round(height * .775)
         end = x + round(dx * width / WIDTH)
-        duration = min(190, max(105, round(abs(dx) * 2.5)))
+        duration = min(145, max(68, round(abs(dx) * 2.6)))
         if not self.controller.post_swipe(x, y, end, y, duration).wait().succeeded:
             raise RuntimeError("九霄窗口横向拖动失败")
 
@@ -91,6 +100,18 @@ class Chronicle:
             return None
         return Chronicle.result_level(hits)
 
+    @staticmethod
+    def settlement_facts(hits, stage, succeeded, cleared) -> dict:
+        facts = {"outcome": "victory" if succeeded else "defeat", "cleared": cleared}
+        if stage is not None:
+            facts["stage"] = stage
+        for text in hits:
+            if match := re.fullmatch(r"(?:累计)?击杀[:：]?(\d+)", text):
+                facts["kills"] = int(match[1])
+            if match := re.fullmatch(r"关卡用时[:：]?(\d{1,3})[:：]([0-5]\d)", text):
+                facts["elapsed_seconds"] = int(match[1]) * 60 + int(match[2])
+        return facts
+
     def enter(self, frame, hits):
         if not TITLE.intersection(hits):
             return False
@@ -102,7 +123,9 @@ class Chronicle:
         return True
 
     def run(self):
-        until = time.monotonic() + 20 * 60
+        if self.advisor:
+            self.check_stop()
+            self.advisor.prepare()
         ui_until = time.monotonic() + 9
         next_control = 0.0
         cleared = 0
@@ -117,10 +140,11 @@ class Chronicle:
         open_attempts = 0
         settlement_presses = 0
         moves = 0
+        map_without_challenge = 0
         retries = set()
         last_capture = None
         last_ui = 0.0
-        while time.monotonic() < until:
+        while True:
             tick = time.monotonic()
             frame = self.capture()
             field = observe(frame, estimated_x)
@@ -129,6 +153,9 @@ class Chronicle:
             if check_ui:
                 last_ui = tick
                 hits = self.ui(frame)
+                activity_map = bool(TITLE.intersection(hits))
+                if not activity_map or "挑战中" in hits:
+                    map_without_challenge = 0
                 settled = self.settlement_stage(hits)
                 retry = hits.get("再次挑战")
                 failed = retry is not None and self.result_level(hits) is not None and "获得奖励" not in hits
@@ -137,6 +164,8 @@ class Chronicle:
                         self.wait(.10)
                         continue
                     failed_stage = self.result_level(hits) or stage
+                    if self.report_settlement:
+                        self.report_settlement(self.settlement_facts(hits, failed_stage, False, cleared))
                     if retry is not None and failed_stage is not None and failed_stage not in retries:
                         x, y, w, h = retry.box
                         self.click(x + w / 2, y + h / 2)
@@ -151,6 +180,8 @@ class Chronicle:
                     if not result_counted:
                         cleared += 1
                         previous_stage = settled if settled is not None else stage
+                        if self.report_settlement:
+                            self.report_settlement(self.settlement_facts(hits, previous_stage, True, cleared))
                         stage = None
                         result_counted = True
                         ui_until = tick + 8
@@ -169,7 +200,7 @@ class Chronicle:
                         raise RuntimeError(f"未找到可用的结算按钮，已完成 {cleared} 关")
                     self.wait(.12)
                     continue
-                if TITLE.intersection(hits) and tick >= next_control:
+                if activity_map and tick >= next_control:
                     if stage is not None and not result_counted:
                         raise RuntimeError(f"第 {stage} 关已离开战斗，结果无法确认，已完成 {cleared} 关")
                     if "挑战中" in hits and open_attempts >= 2:
@@ -182,7 +213,11 @@ class Chronicle:
                         self.wait(.16)
                         continue
                     if cleared:
-                        return f"诛妖行纪已完成 {cleared} 关，当前页面暂无挑战中关卡"
+                        map_without_challenge += 1
+                        if map_without_challenge >= 3:
+                            return f"诛妖行纪已完成 {cleared} 关，当前页面暂无挑战中关卡"
+                        self.wait(.15)
+                        continue
                 visible_stage = self.stage(hits)
                 if field.hud and visible_stage is not None and stage != visible_stage:
                     if previous_stage == visible_stage:
@@ -197,6 +232,8 @@ class Chronicle:
                     open_attempts, settlement_presses, moves = 0, 0, 0
                     idle_from, ui_until = tick, tick + 8
                     self.engine.log(f"诛妖行纪第 {stage} 关")
+                    if self.advisor:
+                        self.advisor.stage_started(stage)
             if not field.hud or stage is None:
                 if tick > ui_until and tick >= next_control:
                     raise RuntimeError(f"未识别到活动关卡或结算界面，已完成 {cleared} 关")
@@ -216,26 +253,28 @@ class Chronicle:
                 if motion is not None:
                     before, dx = motion
                     ratio = (field.player_x - before) / dx
-                    if .25 <= ratio <= 3:
-                        gain = .7 * gain + .3 * ratio
+                    if .17 <= ratio <= 4:
+                        gain = .73 * gain + .27 * ratio
                 estimated_x, motion = field.player_x, None
             if tick - idle_from > 5:
                 raise RuntimeError(f"第 {stage} 关画面未继续推进，请检查窗口是否被暂停")
             ui_until = tick + 8
 
-            if any(item.kind in {"boost", "penalty", "object"} for item in field.objects):
+            if any(item.kind in NUMBER_PATTERNS for item in field.objects):
                 scale = WIDTH / w
-                hits = self.ocr(frame, (0, round(h * .13), w, round(h * .61)), chinese=False)
+                hits = self.ocr(frame, (0, round(h * .10), w, round(h * .64)), chinese=False)
                 numbers = [(hit.text, (hit.box[0] + hit.box[2] / 2) * scale,
                             (hit.box[1] + hit.box[3] / 2) * scale) for hit in hits]
                 field = apply_gate_values(field, numbers)
-            lane = choose_lane(field, estimated_x, lane)
-            target = float(np.clip(lane_x(lane, field.crossing_y, field.height), 42, WIDTH - 42))
+            tactic = self.advisor.update(field, estimated_x) if self.advisor else None
+            lane = choose_lane(field, estimated_x, lane, tactic, preference=self.priority)
+            target = aim_point(field, lane, tactic, preference=self.priority)
             distance = target - estimated_x
-            if abs(distance) >= 15 or (not battle_started and not prompted and tick - idle_from > .50):
-                movement = max(-72.0, min(72.0, distance / gain))
-                if abs(movement) < 12:
-                    movement = 13 if estimated_x < WIDTH / 2 else -13
+            start_battle = not battle_started and not prompted and tick - idle_from > .50
+            if abs(distance) >= self.aim_deadband or start_battle:
+                movement = float(np.clip(distance * self.drag_scale / gain, -55.0, 55.0))
+                if start_battle and abs(movement) < 8:
+                    movement = 9 if estimated_x < WIDTH / 2 else -9
                 self.steer(frame, movement)
                 moves += 1
                 prompted = True
@@ -244,11 +283,12 @@ class Chronicle:
                 if not battle_started:
                     next_control = tick + .35
             self.wait(.045)
-        raise RuntimeError(f"活动运行已达 20 分钟，已完成 {cleared} 关")
 
 
 def run(engine, case):
-    chronicle = Chronicle(engine)
+    parameters = case.parameters or {}
+    chronicle = Chronicle(engine, parameters.get("strategy_client"),
+                          parameters.get("review_plan"), parameters.get("report_settlement"))
     previous_tasker = engine._current_tasker
     engine._current_tasker = chronicle.tasker
     try:

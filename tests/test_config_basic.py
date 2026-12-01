@@ -361,6 +361,51 @@ class ConfigurationBasicTests(unittest.TestCase):
         self.assertEqual(6, game.capture.call_count)
         self.assertEqual(["confirmed", "continue"], model.choose.call_args.args[-1])
 
+    def test_ai_followup_discards_a_decision_made_before_the_update(self):
+        import json
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from agent.ai.autonomous import AutonomousFlow
+        from agent.ai.steering import Steering
+        from agent.ai.worker import _listen
+
+        emitted = []
+        steering = Steering(emitted.append)
+        contexts = []
+        previous = [{"goal": "Previous task requirement", "status": "completed"}]
+        supplemental = "Skip the previous action."
+
+        def decide(image, instruction, context, actions):
+            contexts.append(json.loads(context))
+            if len(contexts) == 1:
+                wire = {"type": "followup", "id": "extra-1", "text": supplemental}
+                _listen(BytesIO(json.dumps(wire).encode() + b"\n"), Event(), [], steering)
+                return {"action": "click", "target": "stale", "note": ""}
+            return {"action": "done", "target": "", "note": "Finished"}
+
+        game = Mock()
+        game.capture.return_value = SimpleNamespace(width=100, height=100)
+        with TemporaryDirectory() as cache:
+            flow = AutonomousFlow(game, SimpleNamespace(decide=decide), Path(cache), Mock(), [])
+            flow.steering = steering
+            flow.conversation = previous
+            flow._targets = Mock(return_value={})
+            flow._marked_image = Mock(return_value=None)
+            flow._verify = Mock(return_value=True)
+            flow._perform = Mock()
+
+            flow.run("Original task", [], None, {})
+            flow._perform.assert_not_called()
+
+        self.assertEqual(len(contexts), 2)
+        self.assertIn([supplemental], contexts[1].values())
+        self.assertIn(previous, contexts[1].values())
+        self.assertEqual(emitted, [{"type": "followup_applied", "id": "extra-1"}])
+
     def test_repeated_recognition_failure_uses_local_diagnosis_only(self):
         from tempfile import TemporaryDirectory
         from threading import Event
@@ -559,6 +604,332 @@ class ConfigurationBasicTests(unittest.TestCase):
         self.assertEqual(7, client.decide.call_count)
         self.assertTrue(any("推进一段新手对白" in event["message"] for event in events))
         self.assertEqual(["verified", "continue"], client.decide.call_args.args[-1])
+
+    def test_demon_chronicle_prioritizes_recruits_and_aims_at_their_center(self):
+        from agent.custom.action.demon_chronicle.vision import (
+            Field, TrackObject, aim_point, choose_lane,
+        )
+
+        field = Field(660, True, 180, (
+            TrackObject("boost", 76, 300, 90, 43, "+5"),
+            TrackObject("penalty", 180, 300, 90, 43, "-10"),
+            TrackObject("recruit", 269, 300, 39, 41, "10"),
+        ))
+
+        lane = choose_lane(field, player_x=180, previous=0)
+        self.assertEqual(lane, 1)
+        self.assertAlmostEqual(aim_point(field, lane), 308.5, delta=1)
+
+    def test_workbench_dispatches_demon_chronicle_to_ai_and_can_cancel(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        from agent.ai.presets import is_demon_chronicle_goal
+        from agent.ai.vision import MODELS
+        from agent.ai.worker import _worker
+
+        compound_goal = "帮我玩诛妖行纪，我根据你的结果告诉你失败原因，你主动复盘并更新通关策略"
+        for goal in ("诛妖行纪", "帮我玩诛妖行纪", "继续诛妖行纪", "把诛妖行纪打完", compound_goal):
+            self.assertTrue(is_demon_chronicle_goal(goal), goal)
+        for goal in ("先别玩诛妖行纪", "诛妖行纪怎么打", "诛妖行纪，怎么打",
+                     "我不想打诛妖行纪", "上次打诛妖行纪失败了，怎么打", "诛妖行纪的通关策略"):
+            self.assertFalse(is_demon_chronicle_goal(goal), goal)
+
+        events = []
+        with patch("agent.ai.worker.presets.execute_worker") as dispatch, \
+                patch("agent.ai.worker.VisionClient") as model:
+            _worker({"mode": "run", "goal": "诛妖行纪"}, Event(), events.append, [])
+        dispatch.assert_not_called()
+        model.assert_not_called()
+        self.assertEqual(events[-1]["status"], "blocked")
+
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                stopped = Event()
+                callbacks = []
+                events = []
+                engine = Mock()
+                client = Mock()
+                ledger = Mock()
+                ledger.metrics.return_value = {"api_requests": 0, "spent_usd": "0"}
+
+                def execute(case_id, **hooks):
+                    self.assertEqual(case_id, "demon_chronicle")
+                    self.assertIs(hooks["case_parameters"]["strategy_client"], client)
+                    self.assertIs(hooks["external_stop"], stopped)
+                    hooks["on_engine"](engine)
+                    self.assertIn(engine.request_stop, callbacks)
+                    if cancel:
+                        stopped.set()
+                        for stop in callbacks[:]:
+                            stop()
+                    hooks["on_result"]({
+                        "case_id": case_id,
+                        "status": "stopped" if cancel else "passed",
+                        "message": "已停止" if cancel else "已完成关卡",
+                    })
+                    return int(cancel)
+
+                request = {
+                    "mode": "run",
+                    "goal": "继续诛妖行纪" if cancel else compound_goal,
+                    "model": MODELS["deepseek"][0],
+                }
+                with patch("agent.worker.execute", side_effect=execute) as worker, \
+                        patch("agent.ai.worker.VisionClient", return_value=client) as model, \
+                        patch("agent.ai.worker.BudgetLedger", return_value=ledger), \
+                        patch("agent.ai.diagnostics.LocalDiagnosticSession") as diagnostics:
+                    _worker(request, stopped, events.append, callbacks)
+
+                worker.assert_called_once()
+                model.assert_called_once()
+                client.choose.assert_not_called()
+                diagnostics.assert_not_called()
+                self.assertEqual(events[-1]["status"], "cancelled" if cancel else "success")
+                self.assertEqual(events[-1]["api_requests"], 0)
+                self.assertEqual(engine.request_stop.call_count, int(cancel))
+                self.assertEqual(callbacks, [])
+
+    def test_workbench_answers_questions_for_each_task_and_keeps_context(self):
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        from agent.ai.presets import load_presets
+        from agent.ai.vision import MODELS
+        from agent.ai.worker import _worker
+
+        client = Mock()
+        client.reply.return_value = "先明确目标，再选择合适的打法。"
+        ledger = Mock()
+        ledger.metrics.return_value = {"api_requests": 1, "spent_usd": "0"}
+        with TemporaryDirectory() as tmp, \
+                patch("agent.ai.worker.CACHE_DIR", Path(tmp)), \
+                patch("agent.ai.worker.VisionClient", return_value=client), \
+                patch("agent.ai.worker.BudgetLedger", return_value=ledger), \
+                patch("agent.ai.game.Game") as game, \
+                patch("agent.ai.worker.presets.execute_worker") as dispatch:
+            for preset in load_presets():
+                events = []
+                _worker({"mode": "run", "goal": "这个任务怎么做", "preset_id": preset["id"],
+                         "model": MODELS["deepseek"][0]}, Event(), events.append, [])
+                self.assertEqual(events[-1]["status"], "success")
+                self.assertEqual(events[-1]["message"], client.reply.return_value)
+                self.assertIn(preset["label"], client.reply.call_args.args[1])
+
+            for message in ("诛妖行纪怎么打", "那第二关呢"):
+                events = []
+                _worker({"mode": "run", "goal": message,
+                         "model": MODELS["deepseek"][0]}, Event(), events.append, [])
+                self.assertEqual(events[-1]["reply"], client.reply.return_value)
+            self.assertIn("诛妖行纪怎么打", client.reply.call_args.args[1])
+            self.assertIn(client.reply.return_value, client.reply.call_args.args[1])
+            dispatch.assert_not_called()
+            game.assert_not_called()
+
+    def test_workbench_routes_indirect_commands_to_games_and_keeps_queries_as_dialogue(self):
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        from agent.ai.vision import MODELS
+        from agent.ai.worker import _worker
+
+        model_id = MODELS["deepseek"][0]
+        client = Mock()
+        client.reply.return_value = "这是玩法说明。"
+        ledger = Mock()
+        ledger.metrics.return_value = {"api_requests": 1, "spent_usd": "0"}
+
+        def run(goal, **extra):
+            events = []
+            _worker({"mode": "run", "model": model_id, "goal": goal, **extra}, Event(), events.append, [])
+            self.assertEqual(events[-1]["status"], "success", events[-1].get("message"))
+            return events[-1]
+
+        with TemporaryDirectory() as tmp, \
+                patch("agent.ai.worker.CACHE_DIR", Path(tmp)), \
+                patch("agent.ai.worker.VisionClient", return_value=client), \
+                patch("agent.ai.worker.BudgetLedger", return_value=ledger), \
+                patch("agent.ai.worker.presets.approve"), \
+                patch("agent.ai.worker.presets.execute_worker",
+                      side_effect=lambda *_: {"message": "已执行游戏任务"}) as dispatch, \
+                patch("agent.custom.action.ai_radar.game.RadarGame") as game, \
+                patch("agent.custom.action.ai_radar.automation.RadarAutomation") as automation:
+            client.choose.return_value = "demon_chronicle"
+            run("小助手，数字门那个活动安排一下就好", preset_id="fu_hu_once", options={"attack_count": 2})
+            self.assertEqual(dispatch.call_args.args[0]["case_id"], "demon_chronicle")
+            self.assertIs(dispatch.call_args.args[1]["case_parameters"]["strategy_client"], client)
+            self.assertNotIn("attack_count", dispatch.call_args.args[1])
+            self.assertIsNone(client.choose.call_args.args[0])
+
+            client.choose.return_value = "fu_hu_once"
+            run("劳烦替我把今天伏虎的玩法搞定")
+            self.assertEqual(dispatch.call_args.args[0]["case_id"], "auto_fu_hu")
+
+            goal = "帮我领取日常奖励"
+            route_calls = client.choose.call_count
+            automation.return_value.run.side_effect = lambda *_: {"message": "已完成游戏操作"}
+            self.assertEqual(run(goal)["message"], "已完成游戏操作")
+            self.assertEqual(client.choose.call_count, route_calls)
+            self.assertEqual(automation.return_value.run.call_args.args[0], goal)
+
+            client.choose.return_value = "execute"
+            goal = "剩下的游戏玩法就交给你处理了"
+            run(goal)
+            self.assertEqual(automation.return_value.run.call_args.args[0], goal)
+            self.assertEqual(game.call_count, 2)
+
+            dispatch_count = dispatch.call_count
+            self.assertEqual(run("诛妖行纪怎么打")["reply"], client.reply.return_value)
+            self.assertEqual(run("我不想打诛妖行纪")["reply"], client.reply.return_value)
+            self.assertEqual(dispatch.call_count, dispatch_count)
+            self.assertEqual(game.call_count, 2)
+
+    def test_workbench_deepseek_tactic_changes_target_without_sending_images(self):
+        from threading import Event
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from agent.ai.vision import MODELS
+        from agent.ai.worker import _worker
+        from agent.custom.action.demon_chronicle.strategy import StrategyAdvisor
+        from agent.custom.action.demon_chronicle.vision import Field, TrackObject, Tactic, choose_lane
+
+        field = Field(660, True, 180, (
+            TrackObject("recruit", 81, 300, 40, 40, "10"),
+            TrackObject("boost", 278, 300, 90, 43, "+5"),
+        ))
+        client = Mock()
+        client.choose.side_effect = ["build_squad", "right_boost"]
+        budget = Mock()
+        budget.metrics.return_value = {"api_requests": 2, "spent_usd": "0.001"}
+        events = []
+
+        def execute(case_id, **options):
+            self.assertEqual(case_id, "demon_chronicle")
+            advisor = StrategyAdvisor(options["case_parameters"]["strategy_client"], options["on_progress"])
+            advisor.prepare()
+            advisor.stage_started(2)
+            start_plan = advisor.update(field, 180)
+            updated_plan = advisor.update(field, 180)
+            self.assertEqual(choose_lane(field, 180, 0, start_plan), -1)
+            self.assertEqual(updated_plan, Tactic("boost", 1))
+            self.assertEqual(choose_lane(field, 180, 0, updated_plan), 1)
+            options["on_result"]({"case_id": case_id, "status": "passed", "message": "已通关"})
+            return 0
+
+        request = {"mode": "run", "goal": "把诛妖行纪打完", "model": MODELS["deepseek"][0]}
+        with patch("agent.ai.worker.VisionClient", return_value=client), \
+                patch("agent.ai.worker.BudgetLedger", return_value=budget), \
+                patch("agent.worker.execute", side_effect=execute) as worker, \
+                patch("agent.custom.action.demon_chronicle.strategy.Thread",
+                      side_effect=lambda **task: SimpleNamespace(start=lambda: task["target"](*task["args"]))):
+            _worker(request, Event(), events.append, [])
+
+        worker.assert_called_once()
+        self.assertEqual(events[-1]["status"], "success")
+        self.assertEqual(client.choose.call_count, 2)
+        for call in client.choose.call_args_list:
+            self.assertIsNone(call.args[0])
+        self.assertIn("+5", client.choose.call_args.args[2])
+        self.assertIn("右路", client.choose.call_args.args[2])
+
+    def test_workbench_reviews_failed_tasks_and_reuses_revised_strategy(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        from agent.ai.review import ReviewStore
+        from agent.ai.vision import MODELS, AutomationBlocked
+        from agent.ai.worker import _worker
+        from agent.custom.action.demon_chronicle.automation import Chronicle
+        from agent.custom.action.demon_chronicle.vision import Field, TrackObject, choose_lane
+
+        client = Mock()
+        ledger = Mock()
+        ledger.metrics.return_value = {"api_requests": 1, "spent_usd": "0"}
+        inputs = []
+
+        def review(_instruction, context, options):
+            context = json.loads(context)
+            inputs.append(context)
+            response = {"approach": "verify_steps", "summary": "本次可根据已确认的结果调整打法。",
+                        "next_step": "确认入口有效后再推进。" if context["用户补充"] else "重新观察当前入口。"}
+            if "priority" in options:
+                if context["用户补充"]:
+                    response.update(priority="boost", alignment="precise")
+                else:
+                    response.update(priority="recruit", alignment="normal")
+            return response
+
+        def execute(preset, options, *_):
+            params = options.get("case_parameters", {})
+            if preset["id"] == "demon_chronicle":
+                if params.get("review_plan"):
+                    return {"message": "已采用复盘策略"}
+                params["report_settlement"](Chronicle.settlement_facts(
+                    {"累计击杀：37": None, "关卡用时：00：34": None}, 3, False, 2))
+            raise AutomationBlocked("诊断结果：测试专用原始诊断标记")
+
+        def run(goal="", preset_id=None, options=None):
+            events = []
+            _worker({"mode": "run", "goal": goal, "preset_id": preset_id, "options": options,
+                     "model": MODELS["deepseek"][0]}, Event(), events.append, [])
+            return events[-1]
+
+        client.review.side_effect = review
+        with TemporaryDirectory() as temp, \
+                patch("agent.ai.worker.CACHE_DIR", Path(temp)), \
+                patch("agent.ai.worker.BudgetLedger", return_value=ledger), \
+                patch("agent.ai.worker.VisionClient", return_value=client), \
+                patch("agent.ai.worker.presets.approve"), \
+                patch("agent.ai.worker.presets.execute_worker", side_effect=execute) as dispatch, \
+                patch("agent.custom.action.ai_radar.game.RadarGame"), \
+                patch("agent.custom.action.ai_radar.automation.RadarAutomation") as automation:
+            store = ReviewStore(Path(temp) / "task_reviews.sqlite3")
+            self.assertIn("已保存下一次打法", run(preset_id="fu_hu_once")["message"])
+            self.assertIn("已保存下一次打法", run("诛妖行纪")["message"])
+            self.assertEqual(inputs[-1]["已核对的结算"]["kills"], 37)
+            self.assertEqual(inputs[-1]["已核对的结算"]["elapsed_seconds"], 34)
+            self.assertEqual(store.plan("demon_chronicle").priority, "recruit")
+
+            calls = dispatch.call_count
+            self.assertIn("已保存下一次打法", run(
+                "这轮失败原因是点错了入口\n诊断结果：不要外发的日志", preset_id="fu_hu_once")["reply"])
+            self.assertEqual(inputs[-1]["用户补充"], "这轮失败原因是点错了入口")
+            self.assertIn("伏虎镇伥", inputs[-1]["任务"])
+            self.assertEqual(dispatch.call_count, calls)
+            self.assertIsNotNone(store.plan("fu_hu_once"))
+
+            automation.return_value.run.return_value = {"message": "已完成操作"}
+            self.assertTrue(run(preset_id="fu_hu_once", options={"attack_count": 2})["ok"])
+            self.assertIn("确认入口有效后再推进", automation.return_value.review_guidance)
+            self.assertEqual(automation.return_value.run.call_args.args[3]["attack_count"], 2)
+
+            self.assertIn("已保存下一次打法", run("这次失败是因为门前横移不准")["reply"])
+            self.assertEqual(inputs[-1]["已核对的结算"]["stage"], 3)
+            self.assertEqual(run("继续诛妖行纪")["message"], "已采用复盘策略")
+            plan = dispatch.call_args.args[1]["case_parameters"]["review_plan"]
+            self.assertEqual((plan.priority, plan.alignment), ("boost", "precise"))
+
+            automation.return_value.run.side_effect = [
+                AutomationBlocked("未能进入任务页"),
+                {"message": "已完成游戏操作"},
+            ]
+            self.assertIn("已保存下一次打法", run("打开每日任务")["message"])
+            self.assertEqual(inputs[-1]["任务"], "打开每日任务")
+            self.assertTrue(run("帮我打开每日任务")["ok"])
+            self.assertIn("重新观察当前入口", automation.return_value.review_guidance)
+            self.assertNotIn("测试专用原始诊断标记", json.dumps(inputs, ensure_ascii=False))
+
+        field = Field(660, True, 180, (
+            TrackObject("recruit", 81, 300, 40, 40, "10"),
+            TrackObject("boost", 278, 300, 90, 43, "+5"),
+        ))
+        self.assertEqual(choose_lane(field, 180, 0), -1)
+        self.assertEqual(choose_lane(field, 180, 0, preference=plan.priority), 1)
 
     def test_ai_budget_stops_on_unknown_usage_and_retains_reservation(self):
         from pathlib import Path

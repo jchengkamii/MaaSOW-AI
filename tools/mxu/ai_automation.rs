@@ -219,7 +219,15 @@ pub fn ai_save_settings(
     Ok(PublicSettings::from(&settings))
 }
 
+struct SteeringState {
+    ready: bool,
+    remaining_bytes: usize,
+    queued: Vec<Value>,
+}
+
 struct Session {
+    run_id: Option<String>,
+    steering: Mutex<SteeringState>,
     uses_window: bool,
     cancelled: AtomicBool,
 }
@@ -263,7 +271,12 @@ impl Drop for SessionGuard {
     }
 }
 
-fn begin_session(state: &MaaState, uses_window: bool) -> Result<SessionGuard, String> {
+fn begin_session(
+    state: &MaaState,
+    uses_window: bool,
+    run_id: Option<String>,
+    steering_bytes: usize,
+) -> Result<SessionGuard, String> {
     let mut activity = ACTIVITY.lock().map_err(|_| "activityLock")?;
     if activity.current.is_some() {
         return Err("aiBusy".into());
@@ -278,21 +291,63 @@ fn begin_session(state: &MaaState, uses_window: bool) -> Result<SessionGuard, St
             return Err("maaBusy".into());
         }
     }
-    let session = Arc::new(Session { uses_window, cancelled: AtomicBool::new(false) });
+    let session = Arc::new(Session {
+        uses_window,
+        cancelled: AtomicBool::new(false),
+        run_id,
+        steering: Mutex::new(SteeringState {
+            ready: false,
+            remaining_bytes: steering_bytes,
+            queued: Vec::new(),
+        }),
+    });
     activity.current = Some(session.clone());
     Ok(SessionGuard(session))
 }
 
 #[tauri::command]
-pub fn ai_cancel_session() -> Result<(), String> {
+pub fn ai_cancel_session(run_id: Option<String>) -> Result<(), String> {
+    cancel_session(run_id.as_deref())
+}
+
+fn cancel_session(run_id: Option<&str>) -> Result<(), String> {
     let activity = ACTIVITY.lock().map_err(|_| "activityLock")?;
     let session = activity.current.as_ref().ok_or("aiNotRunning")?;
+    if run_id.is_some() && session.run_id.as_deref() != run_id {
+        return Err("aiNotRunning".into());
+    }
     session.cancelled.store(true, Ordering::Release);
     Ok(())
 }
 
+#[tauri::command]
+pub fn ai_send_followup(run_id: String, id: String, text: String) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 800 || id.is_empty() || id.len() > 64 {
+        return Err("followUpInvalid".into());
+    }
+    let activity = ACTIVITY.lock().map_err(|_| "activityLock")?;
+    let session = activity.current.as_ref().ok_or("followUpUnavailable")?;
+    if session.run_id.as_deref() != Some(run_id.as_str())
+        || session.cancelled.load(Ordering::Acquire)
+    {
+        return Err("followUpUnavailable".into());
+    }
+    let mut steering = session.steering.lock().map_err(|_| "activityLock")?;
+    if !steering.ready {
+        return Err("followUpUnavailable".into());
+    }
+    let bytes = serde_json::to_vec(text).map_err(|_| "followUpInvalid")?.len() + 2;
+    if bytes > steering.remaining_bytes {
+        return Err("followUpLimit".into());
+    }
+    steering.remaining_bytes -= bytes;
+    steering.queued.push(json!({"type": "followup", "id": id, "text": text}));
+    Ok(())
+}
+
 pub(crate) fn stop_before_exit() {
-    let _ = ai_cancel_session();
+    let _ = cancel_session(None);
     let deadline = Instant::now() + CANCEL_GRACE + Duration::from_secs(1);
     while Instant::now() < deadline {
         if !ACTIVITY.lock().is_ok_and(|activity| activity.current.is_some()) {
@@ -325,6 +380,57 @@ fn remove_key(value: &mut Value, key: &str) {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct TaskContext {
+    goal: String,
+    status: TaskStatus,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskStatus {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+fn project_python(module: &str) -> Result<Command, String> {
+    let folder = super::utils::get_exe_directory().map_err(|_| "workerMissing")?;
+    let python = folder.join(".runtime/python/python.exe");
+    if !python.is_file() {
+        return Err("workerMissing".into());
+    }
+
+    let mut command = Command::new(python);
+    command
+        .args(["-X", "utf8", "-u", "-m", module])
+        .current_dir(folder)
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    Ok(command)
+}
+
+#[tauri::command]
+pub async fn ai_get_usage() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let output = project_python("agent.ai.usage")?
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| "usageFailed")?;
+        if !output.status.success() {
+            return Err("usageFailed".into());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| "usageFailed".into())
+    })
+    .await
+    .map_err(|_| "usageFailed")?
+}
+
 fn worker_loop(
     session: SessionGuard,
     mode: &str,
@@ -334,30 +440,20 @@ fn worker_loop(
     budget_usd: Option<f64>,
     settings: Settings,
     output: Channel<Value>,
+    conversation: Vec<TaskContext>,
 ) -> Result<Value, String> {
     if session.0.cancelled.load(Ordering::Acquire) {
         return Ok(cancelled_result());
     }
 
-    let folder = super::utils::get_exe_directory().map_err(|_| "workerMissing")?;
-    let python = folder.join(".runtime/python/python.exe");
+    let mut command = project_python("agent.ai_radar")?;
+    let folder = command.get_current_dir().ok_or("workerMissing")?;
     let has_runner = folder.join("agent/ai_radar/__main__.py").is_file()
         || folder.join("agent/ai_radar.py").is_file();
-    if !python.is_file() || !has_runner {
+    if !has_runner {
         return Err("workerMissing".into());
     }
-    let mut command = Command::new(python);
-    command
-        .args(["-X", "utf8", "-u", "-m", "agent.ai_radar"])
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut worker = Worker(command.spawn().map_err(|_| "workerStart")?);
     let mut stdin = worker.0.stdin.take().ok_or("workerStart")?;
     let stdout = worker.0.stdout.take().ok_or("workerStart")?;
@@ -376,6 +472,9 @@ fn worker_loop(
     }
     if let Some(options) = options {
         request["options"] = json!(options);
+    }
+    if !conversation.is_empty() {
+        request["conversation"] = json!(conversation);
     }
     serde_json::to_writer(&mut stdin, &request).map_err(|_| "workerInput")?;
     stdin.write_all(b"\n").map_err(|_| "workerInput")?;
@@ -410,12 +509,37 @@ fn worker_loop(
         if cancellation.is_some_and(|requested: Instant| requested.elapsed() >= CANCEL_GRACE) {
             return Ok(cancelled_result());
         }
+        if cancellation.is_none() && mode == "run" {
+            let queued = {
+                let mut steering = session.0.steering.lock().map_err(|_| "activityLock")?;
+                std::mem::take(&mut steering.queued)
+            };
+            // The worker may finish while a follow-up is queued. Its result still takes priority.
+            for followup in queued {
+                if session.0.cancelled.load(Ordering::Acquire)
+                    || writeln!(stdin, "{followup}").and_then(|_| stdin.flush()).is_err()
+                {
+                    break;
+                }
+            }
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(mut event) => {
                 remove_key(&mut event, &settings.api_key);
                 match event.get("type").and_then(Value::as_str) {
                     Some("progress") => output.send(event).map_err(|_| "workerOutput")?,
-                    Some("result") => result = Some(event),
+                    Some("steering") => {
+                        let mut steering = session.0.steering.lock().map_err(|_| "activityLock")?;
+                        steering.ready = mode == "run" && event.get("enabled") == Some(&Value::Bool(true));
+                        output.send(event).map_err(|_| "workerOutput")?;
+                    }
+                    Some("followup_applied") => output.send(event).map_err(|_| "workerOutput")?,
+                    Some("result") => {
+                        let mut steering = session.0.steering.lock().map_err(|_| "activityLock")?;
+                        steering.ready = false;
+                        steering.queued.clear();
+                        result = Some(event);
+                    }
                     _ => {}
                 }
             }
@@ -447,12 +571,14 @@ fn cancelled_result() -> Value {
 pub async fn ai_run_session(
     state: State<'_, Arc<MaaState>>,
     mode: String,
+    run_id: Option<String>,
     goal: Option<String>,
     model: Option<String>,
     preset_id: Option<String>,
     options: Option<serde_json::Map<String, Value>>,
     budget_usd: Option<f64>,
     output: Channel<Value>,
+    conversation: Option<Vec<TaskContext>>,
 ) -> Result<Value, String> {
     if !matches!(mode.as_str(), "presets" | "probe" | "run" | "replay") {
         return Err("invalidMode".into());
@@ -483,9 +609,30 @@ pub async fn ai_run_session(
         // The worker validates the model against the endpoint of the saved key.
         settings.model = model.into();
     }
-    let session = begin_session(&state, uses_window)?;
+    let conversation = conversation.unwrap_or_default();
+    if conversation.len() > 4
+        || serde_json::to_vec(&conversation).map_err(|_| "invalidGoal")?.len() > 1700
+    {
+        return Err("invalidGoal".into());
+    }
+    let goal_bytes = serde_json::to_vec(goal.as_deref().unwrap_or_default())
+        .map_err(|_| "invalidGoal")?
+        .len();
+    // Leave space for screen metadata in Python's 5,200-byte model context.
+    let steering_bytes = 4300usize.saturating_sub(goal_bytes).min(1800);
+    let session = begin_session(&state, uses_window, run_id, steering_bytes)?;
     tauri::async_runtime::spawn_blocking(move || {
-        worker_loop(session, &mode, goal, preset_id, options, Some(budget_usd), settings, output)
+        worker_loop(
+            session,
+            &mode,
+            goal,
+            preset_id,
+            options,
+            Some(budget_usd),
+            settings,
+            output,
+            conversation,
+        )
     })
     .await
     .map_err(|_| "workerFailed")?

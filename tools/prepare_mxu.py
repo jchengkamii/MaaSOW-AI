@@ -178,6 +178,16 @@ def prepare(source: Path) -> None:
             "            commands::ai_automation::ai_save_settings,\n"
             "            commands::ai_automation::ai_run_session,\n"
             "            commands::ai_automation::ai_cancel_session,")
+    replace(
+        "src-tauri/src/lib.rs",
+        "            commands::ai_automation::ai_cancel_session,",
+        "            commands::ai_automation::ai_cancel_session,            commands::ai_automation::ai_send_followup,",
+    )
+    replace(
+        "src-tauri/src/lib.rs",
+        "            commands::ai_automation::ai_cancel_session,            commands::ai_automation::ai_send_followup,",
+        "            commands::ai_automation::ai_cancel_session,            commands::ai_automation::ai_send_followup,            commands::ai_automation::ai_cancel_session,            commands::ai_automation::ai_get_usage,",
+    )
     replace("src-tauri/src/lib.rs", "                commands::telemetry::on_app_exit();",
             "                commands::ai_automation::stop_before_exit();\n"
             "                commands::telemetry::on_app_exit();")

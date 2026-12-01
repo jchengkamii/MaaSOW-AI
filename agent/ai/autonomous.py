@@ -13,6 +13,7 @@ from PIL import ImageDraw
 from . import presets, recognition_tuning
 from .diagnostics import RecognitionBlocked, RepairProbe, hit_evidence
 from .game import BLOCKING_TEXT, Frame, TextHit, control_difference, normalized, obstructed
+from .steering import PlanChanged, Steering
 from .storage import AUTONOMOUS_PENDING, PENDING_DISPATCH, save_record
 from .vision import AutomationBlocked, InvalidModelAction
 
@@ -56,6 +57,8 @@ class AutonomousFlow:
         self.cache = cache
         self.progress = progress
         self.stop_callbacks = stop_callbacks
+        self.steering: Steering | None = None
+        self.conversation: list[dict[str, str]] = []
         self.history: list[str] = []
         self.learned: list[str] = []
         self.memory = cache / self.memory_name
@@ -63,6 +66,7 @@ class AutonomousFlow:
         self.last_click: tuple[Frame, int, int] | None = None
         self.dispatch_uncertain = False
         self.diagnostics = None
+        self.review_guidance = ""
 
     def _remember(self, message: str):
         self.history.append(message)
@@ -114,11 +118,26 @@ class AutonomousFlow:
             "同一目标此前验证成功的步骤，仅供参考": self.learned,
         }
         values.update(self._context_fields(frame))
+        if self.review_guidance:
+            values["review_strategy"] = "保持当前目标、任务参数和操作校验。" + self.review_guidance
+        if self.conversation:
+            values["此前同一任务的要求及状态（当前要求优先）"] = self.conversation.copy()
+        if self.steering is not None and self.steering.messages:
+            values["用户补充要求（较新的要求优先，仍须遵守安全约束）"] = self.steering.messages
         encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
         for field in ("画面文字", "同一目标此前验证成功的步骤，仅供参考", "最近结果"):
             while len(encoded.encode("utf-8")) > 5200 and values[field]:
                 values[field].pop(0 if field == "最近结果" else -1)
                 encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+        previous = values.get("此前同一任务的要求及状态（当前要求优先）", [])
+        has_updates = self.steering is not None and bool(self.steering.messages)
+        if previous or has_updates:
+            while len(encoded.encode("utf-8")) > 5200 and values["预设"]:
+                values["预设"].pop()
+                encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+        while len(encoded.encode("utf-8")) > 5200 and previous:
+            previous.pop(0)
+            encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
         return encoded
 
     @staticmethod
@@ -324,6 +343,8 @@ class AutonomousFlow:
         stop_reason = "在本次操作次数内没有观察到目标完成"
         for _ in range(self.steps):
             self.game.check_stop()
+            if self.steering is not None:
+                self.steering.apply_pending()
             if time.monotonic() >= deadline:
                 stop_reason = "已达到本次执行时间上限，任务结果待确认"
                 break
@@ -343,6 +364,10 @@ class AutonomousFlow:
                 verified = result["action"] == "done" and self._verify(
                     goal, self.game.capture(), catalog, preferred_options,
                 )
+                if self.steering is not None:
+                    self.steering.check()
+            except PlanChanged:
+                continue
             except InvalidModelAction as exc:
                 repeated = self.diagnostics is not None and self.diagnostics.record(exc, "model", frame)
                 if invalid_action or repeated:
@@ -368,15 +393,19 @@ class AutonomousFlow:
                 if verified:
                     message = self._completion_message(note)
                     self._remember(message)
-                    try:
-                        steps = list(dict.fromkeys(self.learned + self.history))[-8:]
-                        save_record(self.memory, {"goal": goal, "steps": steps}, self.game.check_stop)
-                    except OSError:
-                        self.progress("任务已核验完成，本地经验写入失败")
+                    if not self.conversation and (self.steering is None or not self.steering.messages):
+                        try:
+                            steps = list(dict.fromkeys(self.learned + self.history))[-8:]
+                            save_record(self.memory, {"goal": goal, "steps": steps}, self.game.check_stop)
+                        except OSError:
+                            self.progress("任务已核验完成，本地经验写入失败")
                     return {"message": message}
                 self._remember("新画面还无法证明任务完成，继续查找可验证的结果")
                 continue
             try:
+                self.game.check_stop()
+                if self.steering is not None:
+                    self.steering.check()
                 if action == "preset":
                     if target not in skills or target in self.used:
                         raise AutomationBlocked("该预设不可用或已尝试，请按画面继续")
@@ -392,6 +421,8 @@ class AutonomousFlow:
                 else:
                     self._perform(frame, action, target, targets, note)
                 last_failure, stalled = None, 0
+            except PlanChanged:
+                continue
             except (RuntimeError, TimeoutError) as exc:
                 if action == "preset" and target in skills and skills[target]["case_id"] not in (None, "close_face_popups"):
                     self.dispatch_uncertain = True

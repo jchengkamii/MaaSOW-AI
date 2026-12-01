@@ -42,6 +42,7 @@ export interface RequestOptions {
   summary?: string;
   preset?: AiPreset;
   labelKey?: string;
+  continueRunId?: string;
 }
 
 export interface WorkerResult {
@@ -58,9 +59,19 @@ type Progress = { type: 'progress'; message?: string };
 type WorkerError = { type: 'error'; code: string };
 export type Completion = WorkerResult | WorkerError;
 type RunEvent = Progress | Completion;
+type WorkerEvent =
+  | Progress
+  | { type: 'steering'; enabled: boolean }
+  | { type: 'followup_applied'; id: string };
 
-export interface AiRun {
+interface FollowUp {
   id: string;
+  text: string;
+  applied: boolean;
+}
+export interface AiTurn {
+  sessionId?: string;
+  goal?: string;
   startedAt: number;
   summary?: string;
   labelKey?: string;
@@ -68,8 +79,19 @@ export interface AiRun {
   model?: string;
   events: RunEvent[];
   result: Completion | null;
+  followUps?: FollowUp[];
+}
+
+export interface AiRun extends AiTurn {
+  id: string;
   pinned?: boolean;
   archived?: boolean;
+  previousTurns?: AiTurn[];
+}
+
+interface TaskContext {
+  goal: string;
+  status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
 }
 
 interface AiDraft {
@@ -82,6 +104,7 @@ interface AiDraft {
 interface AiState {
   active: AiMode | null;
   activeRunId: string | null;
+  activeSessionId: string | null;
   selectedRunId: string | null;
   resultMode: AiMode | null;
   stopping: boolean;
@@ -95,28 +118,49 @@ interface AiState {
   stop: () => Promise<void>;
   updateRunHistory: (id: string, change: Partial<Pick<AiRun, 'pinned' | 'archived'>>) => void;
   deleteRun: (id: string) => void;
+  followUpAvailable: boolean | null;
+  sendingFollowUp: boolean;
+  sendFollowUp: (text: string) => Promise<void>;
 }
 
 export const getAiSettings = () => invoke<AiSettings>('ai_get_settings');
 export const saveAiSettings = (baseUrl: string, model: string, apiKey?: string, clearKey = false) =>
   invoke<AiSettings>('ai_save_settings', { baseUrl, model, apiKey, clearKey });
 
+export interface AiUsage {
+  requests: number;
+  estimated_usd: number;
+  pending_requests: number;
+  reserved_usd: number;
+}
+
+export const getAiUsage = () => invoke<AiUsage>('ai_get_usage');
 function runWorker(
   mode: AiMode | 'presets',
   request: RequestOptions,
-  onProgress?: (event: Progress) => void,
+  onEvent?: (event: WorkerEvent) => void,
+  runId?: string,
+  conversation?: TaskContext[],
 ) {
-  const output = new Channel<Progress>();
+  const output = new Channel<WorkerEvent>();
   output.onmessage = (event) => {
-    if (event.type === 'progress' && typeof event.message === 'string') onProgress?.(event);
+    if (
+      (event.type === 'progress' && typeof event.message === 'string') ||
+      (event.type === 'steering' && typeof event.enabled === 'boolean') ||
+      (event.type === 'followup_applied' && typeof event.id === 'string')
+    ) {
+      onEvent?.(event);
+    }
   };
   return invoke<WorkerResult>('ai_run_session', {
     mode,
+    runId,
     presetId: request.presetId,
     options: request.options,
     goal: request.goal,
     model: request.model,
     output,
+    conversation,
   });
 }
 
@@ -145,6 +189,58 @@ export function getAiCatalog(): Promise<AiCatalog> {
   return catalogRequest;
 }
 
+function snapshotTurn(run: AiRun): AiTurn {
+  const {
+    sessionId,
+    startedAt,
+    goal,
+    summary,
+    labelKey,
+    preset,
+    model,
+    events,
+    result,
+    followUps,
+  } = run;
+  return {
+    sessionId,
+    startedAt,
+    goal,
+    summary,
+    labelKey,
+    preset,
+    model,
+    events,
+    result,
+    followUps,
+  };
+}
+
+function taskContext(run: AiRun): TaskContext[] {
+  const turns = [...(run.previousTurns ?? []), run].slice(-4).map((turn): TaskContext => {
+    const applied = (turn.followUps ?? [])
+      .filter((entry) => entry.applied)
+      .map((entry) => entry.text);
+    const goal = Array.from([turn.goal || turn.summary, ...applied].join('\n'))
+      .slice(-240)
+      .join('');
+    const result = turn.result;
+    let status: TaskContext['status'] = 'interrupted';
+    if (result) {
+      status =
+        result.type === 'error'
+          ? 'failed'
+          : result.ok
+            ? 'completed'
+            : result.status === 'cancelled'
+              ? 'cancelled'
+              : 'failed';
+    }
+    return { goal, status };
+  });
+  while (new TextEncoder().encode(JSON.stringify(turns)).length > 1700) turns.shift();
+  return turns;
+}
 function retainRunHistory(runs: AiRun[]): AiRun[] {
   let recent = 0;
   return runs.filter((run) => {
@@ -159,9 +255,12 @@ export const useAiAutomation = create<AiState>()(
     (set, get) => ({
       active: null,
       activeRunId: null,
+      activeSessionId: null,
       selectedRunId: null,
       resultMode: null,
       stopping: false,
+      followUpAvailable: null,
+      sendingFollowUp: false,
       runs: [],
       result: null,
       draft: { goal: '', presetId: '', options: {}, model: '' },
@@ -191,11 +290,22 @@ export const useAiAutomation = create<AiState>()(
         }),
       async start(mode, request = {}) {
         if (get().active) return;
+        const sessionId = crypto.randomUUID();
+        const previous = request.continueRunId
+          ? get().runs.find((run) => run.id === request.continueRunId)
+          : undefined;
+        if (request.continueRunId && !previous) return;
         const run: AiRun | null =
           mode === 'probe'
             ? null
             : {
-                id: crypto.randomUUID(),
+                id: previous?.id ?? sessionId,
+                sessionId,
+                goal: request.goal,
+                pinned: previous?.pinned,
+                previousTurns: previous
+                  ? [...(previous.previousTurns ?? []), snapshotTurn(previous)]
+                  : undefined,
                 startedAt: Date.now(),
                 summary: request.summary,
                 labelKey: request.labelKey,
@@ -207,11 +317,16 @@ export const useAiAutomation = create<AiState>()(
         set((state) => ({
           active: mode,
           activeRunId: run?.id ?? null,
+          activeSessionId: sessionId,
           resultMode: mode,
           stopping: false,
+          followUpAvailable: null,
+          sendingFollowUp: false,
           result: null,
           selectedRunId: run?.id ?? state.selectedRunId,
-          runs: run ? [run, ...retainRunHistory(state.runs)] : state.runs,
+          runs: run
+            ? [run, ...retainRunHistory(state.runs.filter((item) => item.id !== run.id))]
+            : state.runs,
         }));
         function recordResult(result: Completion) {
           set((state) => ({
@@ -223,16 +338,33 @@ export const useAiAutomation = create<AiState>()(
         }
         try {
           recordResult(
-            await runWorker(mode, request, (event) => {
-              if (!run || get().activeRunId !== run.id) return;
-              set((state) => ({
-                runs: state.runs.map((item) =>
-                  item.id === run.id
-                    ? { ...item, events: [...item.events.slice(-99), event] }
-                    : item,
-                ),
-              }));
-            }),
+            await runWorker(
+              mode,
+              request,
+              (event) => {
+                if (!run || get().activeSessionId !== sessionId) return;
+                if (event.type === 'steering') {
+                  set({ followUpAvailable: event.enabled });
+                  return;
+                }
+                set((state) => ({
+                  runs: state.runs.map((item) => {
+                    if (item.id !== run.id) return item;
+                    if (event.type === 'followup_applied') {
+                      return {
+                        ...item,
+                        followUps: item.followUps?.map((entry) =>
+                          entry.id === event.id ? { ...entry, applied: true } : entry,
+                        ),
+                      };
+                    }
+                    return { ...item, events: [...item.events.slice(-99), event] };
+                  }),
+                }));
+              },
+              sessionId,
+              previous && mode === 'run' ? taskContext(previous) : undefined,
+            ),
           );
         } catch (error) {
           recordResult({
@@ -240,15 +372,68 @@ export const useAiAutomation = create<AiState>()(
             code: typeof error === 'string' ? error : 'workerFailed',
           });
         } finally {
-          set({ active: null, activeRunId: null, stopping: false });
+          set({
+            active: null,
+            activeRunId: null,
+            activeSessionId: null,
+            stopping: false,
+            followUpAvailable: null,
+            sendingFollowUp: false,
+          });
+        }
+      },
+      async sendFollowUp(text) {
+        const { activeRunId, activeSessionId, followUpAvailable, stopping, sendingFollowUp } =
+          get();
+        if (!activeRunId || !activeSessionId || !followUpAvailable || stopping || sendingFollowUp) {
+          throw 'followUpUnavailable';
+        }
+        const entry = { id: crypto.randomUUID(), text: text.trim(), applied: false };
+        set((state) => ({
+          sendingFollowUp: true,
+          runs: state.runs.map((run) =>
+            run.id === activeRunId ? { ...run, followUps: [...(run.followUps ?? []), entry] } : run,
+          ),
+        }));
+        try {
+          await invoke('ai_send_followup', {
+            runId: activeSessionId,
+            id: entry.id,
+            text: entry.text,
+          });
+        } catch (error) {
+          set((state) => ({
+            runs: state.runs.map((run) =>
+              run.id === activeRunId
+                ? { ...run, followUps: run.followUps?.filter((item) => item.id !== entry.id) }
+                : run,
+            ),
+          }));
+          throw error;
+        } finally {
+          if (get().activeSessionId === activeSessionId) set({ sendingFollowUp: false });
         }
       },
       async stop() {
-        if (!get().active || get().stopping) return;
+        const { active, activeSessionId, stopping } = get();
+        if (!active || stopping) return;
         set({ stopping: true });
         try {
-          await invoke('ai_cancel_session');
+          for (
+            let attempt = 0;
+            get().active === active && get().activeSessionId === activeSessionId;
+            attempt += 1
+          ) {
+            try {
+              await invoke('ai_cancel_session', { runId: activeSessionId });
+              return;
+            } catch (error) {
+              if (error !== 'aiNotRunning' || !activeSessionId || attempt >= 9) throw error;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 75));
+          }
         } catch {
+          if (get().active !== active || get().activeSessionId !== activeSessionId) return;
           set((state) => ({
             stopping: false,
             runs: state.runs.map((run) =>

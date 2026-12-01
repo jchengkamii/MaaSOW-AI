@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 import tempfile
 
+AI_CACHE_DIR = Path(__file__).resolve().parents[2] / "cache" / "ai_radar"
+AI_BUDGET_LEDGER = AI_CACHE_DIR / "budget.sqlite3"
+
 PENDING_DISPATCH = "pending-dispatch.json"
 AUTONOMOUS_PENDING = "autonomous-pending-dispatch.json"
 

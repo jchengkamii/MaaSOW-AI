@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .vision import AutomationBlocked
 
 CATALOG = Path(__file__).resolve().parents[2] / "resource" / "ai_presets.json"
 RADAR_PRESET = "radar_clear_monsters"
+DEMON_CHRONICLE_PRESET = "demon_chronicle"
+DEMON_CHRONICLE_TITLE = "诛妖行纪"
 CASES = {
     RADAR_PRESET: None,
+    DEMON_CHRONICLE_PRESET: "demon_chronicle",
     "ling_er_rally_once": "auto_ling_er",
     "fu_hu_once": "auto_fu_hu",
     "pixiu_dispatch_once": "auto_pixiu",
@@ -27,6 +31,54 @@ PLAN_INSTRUCTION = (
     "仅在附加要求明显超出预设、授权不清或要求付费及补体时选择 stop。"
     "不得更改预设选择、次数、队列或增加操作。"
 )
+
+
+_DEEPSEEK_PREFIX = re.compile(r"^(?:请|麻烦)?(?:帮我|替我|给我)?用deepseek(?:模型)?", re.IGNORECASE)
+_CHRONICLE_ACTION = re.compile(
+    r"玩|打|刷|挑战|通关|过关|继续|接着|完成|做完|启动|开始|运行|执行|安排|来一把|开一局"
+)
+_CHRONICLE_STOP = re.compile(
+    r"^(?:请|麻烦)?(?:帮我|我)?(?:先)?(?:别|不要|不用|不想|不需要|暂停|停止|取消|中止|退出|释放)"
+    r"|诛妖行纪(?:活动)?(?:今天|现在|先)?(?:别|不要|不用|暂停|停止|取消|退出)"
+)
+_CHRONICLE_QUESTION = re.compile(
+    r"怎么|如何|为什么|什么是|是什么|什么时候|第几关|(?:能玩|能打|通关|打完)了?吗"
+    r"|(?:攻略|打法|规则|奖励|进度|策略|玩法|说明)$|介绍"
+    r"|^(?:请|麻烦)?(?:帮我)?(?:训练|分析|复盘|介绍|查看|查询)"
+)
+_GOAL_CLAUSES = re.compile(r"[，。！？、,.!?；;\r\n]+")
+_CHRONICLE_COMMAND_START = re.compile(
+    r"^(?:请|麻烦|帮我|替我|给我|你|现在|先|直接|再|去)*(?:把|" + _CHRONICLE_ACTION.pattern + ")"
+)
+
+
+def _goal_text(goal: str) -> str:
+    return re.sub(r"[\s，。！？、,.!?]+", "", goal)
+
+
+def requests_deepseek(goal: str) -> bool:
+    return _DEEPSEEK_PREFIX.match(_goal_text(goal)) is not None
+
+
+def is_demon_chronicle_goal(goal: str) -> bool:
+    text = _DEEPSEEK_PREFIX.sub("", _goal_text(goal))
+    if DEMON_CHRONICLE_TITLE not in text or _CHRONICLE_STOP.search(text):
+        return False
+    if not _CHRONICLE_QUESTION.search(text):
+        return text in {DEMON_CHRONICLE_TITLE, f"{DEMON_CHRONICLE_TITLE}活动"} or bool(_CHRONICLE_ACTION.search(text))
+
+    # Follow-up context can mention strategy without changing an explicit
+    # execution request in the clause that introduces the activity.
+    for raw_clause in _GOAL_CLAUSES.split(goal):
+        clause = _DEEPSEEK_PREFIX.sub("", _goal_text(raw_clause))
+        if DEMON_CHRONICLE_TITLE not in clause:
+            continue
+        if _CHRONICLE_QUESTION.search(clause):
+            return False
+        if clause.startswith(DEMON_CHRONICLE_TITLE):
+            clause = clause.removeprefix(DEMON_CHRONICLE_TITLE).removeprefix("活动")
+        return bool(_CHRONICLE_COMMAND_START.match(clause))
+    return False
 
 
 def load_presets(path: Path = CATALOG) -> list[dict]:
@@ -91,6 +143,9 @@ def approve(client, preset: dict, options: dict, goal: str) -> None:
 
 
 def execute_worker(preset: dict, options: dict, stopped, progress, stop_callbacks) -> dict:
+    if preset.get("id") == DEMON_CHRONICLE_PRESET:
+        if (options.get("case_parameters") or {}).get("strategy_client") is None:
+            raise AutomationBlocked("请通过 AI 工作台使用已配置的模型执行诛妖行纪。")
     from agent.worker import execute
 
     results = []

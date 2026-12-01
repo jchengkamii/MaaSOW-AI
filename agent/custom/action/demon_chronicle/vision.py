@@ -14,7 +14,7 @@ LANES = (-1, 0, 1)
 NUMBER_PATTERNS = {
     "boost": r"[+xX×*]?[1-9][0-9]{0,2}",
     "penalty": r"-[1-9][0-9]{0,2}",
-    "object": r"[1-9][0-9]{0,2}",
+    "recruit": r"[1-9][0-9]{0,2}",
 }
 
 
@@ -43,6 +43,15 @@ class Field:
         return self.height * 0.719
 
 
+@dataclass(frozen=True)
+class Tactic:
+    kind: str
+    lane: int | None = None
+
+    def matches(self, item: TrackObject, field: Field) -> bool:
+        return item.kind == self.kind and (self.lane is None or object_lane(item, field.height) == self.lane)
+
+
 def lane_pitch(y: float, height: int) -> float:
     # The track widens toward the player. Project objects at their own depth.
     return 31 + 0.258 * (y - 0.04 * height)
@@ -54,6 +63,11 @@ def lane_x(lane: int, y: float, height: int) -> float:
 
 def object_lane(item: TrackObject, height: int) -> int:
     return min(LANES, key=lambda lane: abs(lane_x(lane, item.y, height) - item.x))
+
+
+def projected_x(item: TrackObject, field: Field) -> float:
+    scale = lane_pitch(field.crossing_y, field.height) / lane_pitch(item.y, field.height)
+    return max(17.0, min(WIDTH - 17.0, WIDTH / 2 + (item.x - WIDTH / 2) * scale))
 
 
 def _regions(mask: np.ndarray, offset: int):
@@ -127,7 +141,9 @@ def _objects(mask: np.ndarray, top: int, height: int, kind: str):
             valid = (pitch * 0.13 <= width <= pitch * 1.1
                      and length >= pitch * 0.09 and area >= width * length * 0.24)
         if valid:
-            yield TrackObject(kind, x, y, width, length)
+            round_target = .76 <= width / length <= 1.28 and area >= width * length * .51
+            observed_kind = "recruit" if kind == "object" and round_target else kind
+            yield TrackObject(observed_kind, x, y, width, length)
 
 
 def observe(pixels: np.ndarray, expected_x: float = WIDTH / 2) -> Field:
@@ -164,10 +180,15 @@ def observe(pixels: np.ndarray, expected_x: float = WIDTH / 2) -> Field:
     stripe = skin[int(height * .676):int(height * .727)]
     weights = stripe.sum(axis=0)
     window = np.arange(WIDTH)
-    proximity = np.maximum(0.18, 1 - abs(window - expected_x) / 130)
-    density = np.convolve(weights * proximity, np.ones(23), mode="same")
+    head_band = slice(int(height * .65), int(height * .688))
+    hair = ((red[head_band] < 87) & (green[head_band] < 83) & (blue[head_band] < 84)
+            & (abs(red[head_band] - green[head_band]) < 25))
+    head = np.convolve(hair.sum(axis=0), np.ones(13), mode="same")
+    proximity = np.maximum(0.13, 1 - abs(window - expected_x) / 97)
+    body = np.convolve(weights, np.ones(19), mode="same")
+    density = body * (1 + np.minimum(.65, head / 130)) * proximity
     peak = int(np.argmax(density))
-    edge = (abs(window - peak) <= 18) & (weights > 0)
+    edge = (abs(window - peak) <= 11) & (weights > 0)
     player = float(np.average(window[edge], weights=weights[edge])) if density[peak] >= 8 else None
     if player is not None:
         enemies = [item for item in enemies if not (
@@ -192,28 +213,40 @@ def apply_gate_values(field: Field, hits: list[tuple[str, float, float]]) -> Fie
 
 def _utility(item: TrackObject, crossing: float) -> float:
     if item.kind == "penalty":
-        return -29 - (log1p(int(item.value[1:])) if item.value else 0)
+        return -46 - (log1p(int(item.value[1:])) if item.value else 0)
     if item.kind == "enemy":
         distance = crossing - item.y - item.height / 2
         if distance < 48:
-            return -4 - min(5, item.width / 15)
-        return 2.5 if distance < 195 else 0
+            return -5 - min(5, item.width / 15)
+        return 3.4 if distance < 240 else 1
+    if item.kind == "recruit":
+        return 28 - min(7, log1p(int(item.value))) if item.value else 24
     if item.kind == "object":
-        # Numbered green containers can be attacked for equipment. Smaller
-        # values are easier to clear while maintaining the same route.
-        return 4.5 / (1 + int(item.value) * .12) if item.value else 0
+        return .2
     if not item.value:
-        return 4
+        return 12
     if item.value[0] in "xX×*":
-        return 3 + 4.5 * log1p(int(item.value[1:]))
-    return 4 + 4.5 * log1p(int(item.value.lstrip("+")))
+        return 14 + 6 * log1p(int(item.value[1:]))
+    return 10 + 6 * log1p(int(item.value.lstrip("+")))
 
 
-def choose_lane(field: Field, player_x: float, previous: int) -> int:
+def _score(item: TrackObject, field: Field, tactic: Tactic | None, preference: str | None) -> float:
+    value = _utility(item, field.crossing_y)
+    if preference == item.kind and value > 0:
+        value += 13
+    if tactic and tactic.matches(item, field) and value > 0:
+        value += 15 if tactic.lane is None else 27
+    return value
+
+
+def choose_lane(
+    field: Field, player_x: float, previous: int,
+    tactic: Tactic | None = None, *, preference: str | None = None,
+) -> int:
     """Score reachable routes, weighting imminent objects above distant choices."""
     crossing = field.crossing_y
     h = field.height
-    items = sorted((item for item in field.objects if h * .155 < item.y <= crossing + 10),
+    items = sorted((item for item in field.objects if h * .103 < item.y <= crossing + 9),
                    key=lambda item: item.y, reverse=True)
     rows = []
     for item in items:
@@ -230,7 +263,12 @@ def choose_lane(field: Field, player_x: float, previous: int) -> int:
         pressure = {lane: 0.0 for lane in LANES}
         for item in row:
             lane = object_lane(item, h)
-            pressure[lane] += _utility(item, crossing)
+            pressure[lane] += _score(item, field, tactic, preference)
+        if tactic or preference:
+            for item in row:
+                if item.kind == "penalty" and crossing - item.y <= 72:
+                    lane = object_lane(item, h)
+                    pressure[lane] = min(pressure[lane], -46)
         available = crossing - row[0].y
         if index == 0:
             current = min(LANES, key=lambda lane: abs(lane_x(lane, crossing, h) - player_x))
@@ -242,8 +280,32 @@ def choose_lane(field: Field, player_x: float, previous: int) -> int:
                 pressure[lane] -= distance * (.021 if available > 63 else .07)
                 pressure[lane] += (1.1 if available > 85 else 3.0) if lane == previous else 0
         values = {
-            lane: pressure[lane] + .53 * max(values[next_lane] - 3.2 * abs(next_lane - lane)
+            lane: pressure[lane] + .59 * max(values[next_lane] - 3.8 * abs(next_lane - lane)
                                               for next_lane in LANES)
             for lane in LANES
         }
     return max(LANES, key=values.__getitem__)
+
+
+def aim_point(
+    field: Field, lane: int, tactic: Tactic | None = None, *, preference: str | None = None,
+) -> float:
+    crossing = field.crossing_y
+    targets = [item for item in field.objects
+               if field.height * .105 < item.y <= crossing + 7
+               and object_lane(item, field.height) == lane
+               and item.kind in {"recruit", "boost", "enemy"}]
+    if not targets:
+        return lane_x(lane, crossing, field.height)
+    # First line up with anything the squad is about to cross, then hold
+    # the firing line through the recruit sphere or the gate board.
+    nearest = max(item.y for item in targets)
+    next_row = [item for item in targets if nearest - item.y <= max(14, lane_pitch(nearest, field.height) * .34)]
+    if (tactic or preference) and nearest < crossing - 48:
+        preferred = [item for item in targets
+                     if (tactic.matches(item, field) if tactic else item.kind == preference)
+                     and _utility(item, crossing) > 0]
+        if preferred:
+            next_row = preferred
+    target = max(next_row, key=lambda item: _score(item, field, tactic, preference))
+    return projected_x(target, field)
