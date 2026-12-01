@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { selectMainUpdate, autoUpdateEnabled } from './mainRelease.ts';
-const github = 'https://github.com/jchengkamii/MaaSOW';
+const github = 'https://github.com/jchengkamii/MaaSOW-AI';
 const release = (version = '1.1.12') => ({
   tag_name: `v${version}`, body: 'main build', prerelease: false,
   assets: [{ name: `MaaSOW-scripts-macos-universal-v${version}.zip`, size: 1234,

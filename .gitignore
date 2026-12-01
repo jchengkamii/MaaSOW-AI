@@ -45,3 +45,6 @@ extensions/
 build/
 dist/
 .runtime/
+
+# Downloaded macOS MaaFramework dependencies
+/_Mac/vendor/MAA-macos-*.zip
