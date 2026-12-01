@@ -1,0 +1,27 @@
+{
+    "检测自动帮助按钮": {
+        "next": ["自动帮助按钮特征"],
+        "timeout": 800
+    },
+    "自动帮助按钮特征": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+        "recognition": "TemplateMatch",
+        "template": "AutoHelp/auto_help_button.png",
+        "threshold": 0.75,
+        "roi": [500, 850, 170, 210],
+        "timeout": 500
+    },
+    "点击自动帮助按钮": {
+        "next": ["识别并点击自动帮助按钮"],
+        "timeout": 800
+    },
+    "识别并点击自动帮助按钮": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+        "recognition": "TemplateMatch",
+        "template": "AutoHelp/auto_help_button.png",
+        "threshold": 0.75,
+        "roi": [500, 850, 170, 210],
+        "action": "Click",
+        "timeout": 500
+    }
+}

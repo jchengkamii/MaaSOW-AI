@@ -1,0 +1,274 @@
+{
+  "自动雷达": {
+    "next": ["自动雷达确认进入雷达", "自动雷达确认内城", "自动雷达确认大世界", "自动雷达点击黄色返回", "自动雷达点击蓝色返回"],
+    "rate_limit": 500,
+    "timeout": 45000
+  },
+  "自动雷达确认内城": {
+    "recognition": "And",
+    "all_of": ["内城主界面左下特征", "内城主界面右下特征"],
+    "box_index": 0,
+    "next": ["自动雷达点击执事堂"]
+  },
+  "自动雷达确认大世界": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "And",
+    "all_of": [
+      "内城主界面左下特征",
+      {
+        "recognition": "TemplateMatch",
+        "template": "AutoRadar/return_sect_runtime.png",
+        "threshold": 0.68,
+        "roi": [560, -100, 160, 100]
+      }
+    ],
+    "box_index": 0,
+    "next": ["自动雷达点击执事堂"]
+  },
+  "自动雷达点击黄色返回": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/return_yellow_reference.png", "AutoRadar/return_yellow_runtime.png"],
+    "threshold": [0.68, 0.68],
+    "roi": [0, -180, 160, 180],
+    "action": "Click",
+    "post_delay": 1000,
+    "max_hit": 6,
+    "next": ["自动雷达"]
+  },
+  "自动雷达点击蓝色返回": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/return_blue_reference.png", "AutoRadar/return_blue_runtime.png"],
+    "threshold": [0.68, 0.68],
+    "roi": [0, -180, 160, 180],
+    "action": "Click",
+    "post_delay": 1000,
+    "max_hit": 6,
+    "next": ["自动雷达"]
+  },
+  "自动雷达点击执事堂": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "And",
+    "all_of": [
+      {
+        "recognition": "TemplateMatch",
+        "template": ["AutoRadar/attendant_hall_icon_reference.png", "AutoRadar/attendant_hall_icon_runtime.png"],
+        "threshold": [0.66, 0.66],
+        "roi": [0, 780, 150, 310]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": ["AutoRadar/attendant_hall_text_reference.png", "AutoRadar/attendant_hall_text_runtime.png"],
+        "threshold": [0.7, 0.7],
+        "roi": [0, 820, 150, 300]
+      }
+    ],
+    "box_index": 0,
+    "action": "Click",
+    "post_delay": 1000,
+    "next": ["自动雷达等待进入雷达"]
+  },
+  "自动雷达等待进入雷达": {
+    "next": ["自动雷达确认进入雷达"],
+    "rate_limit": 500,
+    "timeout": 15000
+  },
+  "自动雷达雷达界面识别": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "And",
+    "all_of": [
+      {
+        "recognition": "TemplateMatch",
+        "template": ["AutoRadar/radar_level_reference.png", "AutoRadar/radar_level_runtime.png"],
+        "threshold": [0.66, 0.66],
+        "roi": [30, 50, 250, 130]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": "AutoRadar/radar_storage_reference.png",
+        "threshold": 0.66,
+        "roi": [30, 150, 270, 120]
+      }
+    ],
+    "box_index": 0
+  },
+  "自动雷达确认进入雷达": {
+    "recognition": "And",
+    "all_of": ["自动雷达雷达界面识别"],
+    "box_index": 0,
+    "next": ["自动雷达调度"]
+  },
+  "自动雷达调度": {
+    "next": [
+      "[JumpBack]自动雷达点击一键领取",
+      "自动雷达点击一键执行",
+      "[JumpBack]自动雷达点击红色事件",
+      "[JumpBack]自动雷达点击黄色事件",
+      "[JumpBack]自动雷达点击蓝色事件",
+      "[JumpBack]自动雷达点击紫色事件"
+    ],
+    "rate_limit": 500,
+    "timeout": 3000,
+    "on_error": ["自动雷达确认处理完成"]
+  },
+  "自动雷达点击一键领取": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/one_click_claim_reference.png", "AutoRadar/one_click_claim_runtime.png"],
+    "threshold": [0.7, 0.7],
+    "roi": [150, -180, 420, 180],
+    "action": "Click",
+    "post_delay": 500,
+    "max_hit": 3,
+    "next": ["自动雷达等待领取弹窗"]
+  },
+  "自动雷达等待领取弹窗": {
+    "next": ["自动雷达关闭领取弹窗"],
+    "rate_limit": 400,
+    "timeout": 10000
+  },
+  "自动雷达关闭领取弹窗": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/reward_title_reference.png", "AutoRadar/reward_title_runtime.png"],
+    "threshold": [0.66, 0.66],
+    "roi": [120, 180, 480, 330],
+    "action": "Click",
+    "target": [20, 900, 100, 120],
+    "post_delay": 700
+  },
+  "自动雷达点击一键执行": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/one_click_execute_reference.png", "AutoRadar/one_click_execute_runtime.png"],
+    "threshold": [0.7, 0.7],
+    "roi": [150, -180, 420, 180],
+    "action": "Click",
+    "post_delay": 1000,
+    "max_hit": 1,
+    "next": ["自动雷达等待执行返回内城"]
+  },
+  "自动雷达等待执行返回内城": {
+    "next": ["自动雷达确认内城", "自动雷达确认大世界"],
+    "rate_limit": 500,
+    "timeout": 15000
+  },
+  "自动雷达点击红色事件": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/event_red_reference.png", "AutoRadar/event_red_runtime.png"],
+    "threshold": [0.6, 0.6],
+    "green_mask": true,
+    "roi": [20, 220, 660, 740],
+    "order_by": "Vertical",
+    "action": "Click",
+    "post_delay": 500,
+    "max_hit": 12,
+    "next": ["自动雷达等待事件结果"]
+  },
+  "自动雷达点击黄色事件": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/event_yellow_reference.png", "AutoRadar/event_yellow_runtime.png"],
+    "threshold": [0.6, 0.6],
+    "green_mask": true,
+    "roi": [20, 220, 660, 740],
+    "order_by": "Vertical",
+    "action": "Click",
+    "post_delay": 500,
+    "max_hit": 12,
+    "next": ["自动雷达等待事件结果"]
+  },
+  "自动雷达点击蓝色事件": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/event_blue_reference.png", "AutoRadar/event_blue_runtime.png"],
+    "threshold": [0.6, 0.6],
+    "green_mask": true,
+    "roi": [20, 220, 660, 740],
+    "order_by": "Vertical",
+    "action": "Click",
+    "post_delay": 500,
+    "max_hit": 12,
+    "next": ["自动雷达等待事件结果"]
+  },
+  "自动雷达点击紫色事件": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/event_purple_reference.png", "AutoRadar/event_purple_runtime.png"],
+    "threshold": [0.6, 0.6],
+    "green_mask": true,
+    "roi": [20, 220, 660, 740],
+    "order_by": "Vertical",
+    "action": "Click",
+    "post_delay": 500,
+    "max_hit": 12,
+    "next": ["自动雷达等待事件结果"]
+  },
+  "自动雷达等待事件结果": {
+    "next": ["自动雷达点击第一对话选项", "自动雷达事件已直接返回雷达"],
+    "rate_limit": 400,
+    "timeout": 10000
+  },
+  "自动雷达点击第一对话选项": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/dialog_first_option_ui_reference.png", "AutoRadar/dialog_first_option_ui_runtime.png"],
+    "threshold": [0.68, 0.68],
+    "roi": [150, 650, 220, 240],
+    "action": "Click",
+    "post_delay": 400,
+    "next": ["自动雷达等待首次点击继续"]
+  },
+  "自动雷达事件已直接返回雷达": {
+    "recognition": "And",
+    "all_of": ["自动雷达雷达界面识别"],
+    "box_index": 0
+  },
+  "自动雷达等待首次点击继续": {
+    "next": ["自动雷达首次点击继续"],
+    "rate_limit": 400,
+    "timeout": 10000
+  },
+  "自动雷达首次点击继续": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/dialog_continue_reference.png", "AutoRadar/dialog_continue_runtime.png"],
+    "threshold": [0.68, 0.68],
+    "roi": [400, -230, 320, 220],
+    "action": "Click",
+    "post_delay": 400,
+    "next": ["自动雷达推进对话"]
+  },
+  "自动雷达推进对话": {
+    "recognition": "DirectHit",
+    "action": "Click",
+    "target": [590, 1080, 100, 100],
+    "post_delay": 500,
+    "max_hit": 20,
+    "next": ["自动雷达对话已关闭", "自动雷达继续对话", "自动雷达推进对话"],
+    "rate_limit": 400,
+    "timeout": 25000
+  },
+  "自动雷达继续对话": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+    "recognition": "TemplateMatch",
+    "template": ["AutoRadar/dialog_continue_reference.png", "AutoRadar/dialog_continue_runtime.png"],
+    "threshold": [0.68, 0.68],
+    "roi": [400, -230, 320, 220],
+    "action": "Click",
+    "post_delay": 400,
+    "next": ["自动雷达推进对话"]
+  },
+  "自动雷达对话已关闭": {
+    "recognition": "And",
+    "all_of": ["自动雷达雷达界面识别"],
+    "box_index": 0
+  },
+  "自动雷达确认处理完成": {
+    "recognition": "And",
+    "all_of": ["自动雷达雷达界面识别"],
+    "box_index": 0
+  }
+}

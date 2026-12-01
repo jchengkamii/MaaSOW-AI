@@ -1,0 +1,30 @@
+{
+  "mxu_version": "2.6.1",
+  "maafw_version": "5.14.3",
+  "assets": [
+    {
+      "name": "MXU-macos-aarch64-v2.6.1.tar.gz",
+      "url": "https://github.com/MistEO/MXU/releases/download/v2.6.1/MXU-macos-aarch64-v2.6.1.tar.gz",
+      "sha256": "16eced2124e203dd16da1bbe95d8c388d7d8c273d936f8097b3916594c402b76",
+      "size": 11864652
+    },
+    {
+      "name": "MXU-macos-x86_64-v2.6.1.tar.gz",
+      "url": "https://github.com/MistEO/MXU/releases/download/v2.6.1/MXU-macos-x86_64-v2.6.1.tar.gz",
+      "sha256": "dbddff33e726e1392cfbec86d0614b20321f518cfe999b71c1e0b691034a902e",
+      "size": 12305125
+    },
+    {
+      "name": "MAA-macos-aarch64-v5.14.3.zip",
+      "url": "https://github.com/MaaXYZ/MaaFramework/releases/download/v5.14.3/MAA-macos-aarch64-v5.14.3.zip",
+      "sha256": "c588d3d22be1e53d0991e50bc7277c9034501fd0bac0f26d185e89d667d24033",
+      "size": 27426681
+    },
+    {
+      "name": "MAA-macos-x86_64-v5.14.3.zip",
+      "url": "https://github.com/MaaXYZ/MaaFramework/releases/download/v5.14.3/MAA-macos-x86_64-v5.14.3.zip",
+      "sha256": "490ba6b222fa260d8948e856665f691a428de1d217b521567f4531b0f1662708",
+      "size": 29759551
+    }
+  ]
+}

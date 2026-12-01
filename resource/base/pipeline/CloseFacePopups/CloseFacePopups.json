@@ -1,0 +1,76 @@
+{
+    "等待游戏主界面加载完成": {
+        "next": ["内城主界面左下特征"],
+        "timeout": 120000
+    },
+    "关闭拍脸弹窗并等待内城": {
+        "next": ["内城主界面左下特征", "识别并关闭拍脸弹窗第1次", "点击拍脸遮罩空白区域第1次"],
+        "timeout": 5000
+    },
+    "识别并关闭拍脸弹窗第1次": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+        "recognition": "TemplateMatch",
+        "template": ["Common/Popup/popup_close_newspaper.png", "Common/Popup/popup_close_offer_blue.png", "Common/Popup/popup_close_offer_red.png"],
+        "threshold": [0.68, 0.68, 0.72],
+        "roi": [540, 80, 180, 260],
+        "action": "Click",
+        "post_delay": 2000,
+        "next": ["处理拍脸弹窗第2轮"],
+        "timeout": 1000
+    },
+    "点击拍脸遮罩空白区域第1次": {
+        "recognition": "DirectHit",
+        "action": "Click",
+        "target": [5, 500, 20, 100],
+        "post_delay": 3000,
+        "next": ["处理拍脸弹窗第2轮"]
+    },
+    "处理拍脸弹窗第2轮": {
+        "next": ["内城主界面左下特征", "识别并关闭拍脸弹窗第2次", "点击拍脸遮罩空白区域第2次"],
+        "timeout": 5000
+    },
+    "识别并关闭拍脸弹窗第2次": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+        "recognition": "TemplateMatch",
+        "template": ["Common/Popup/popup_close_newspaper.png", "Common/Popup/popup_close_offer_blue.png", "Common/Popup/popup_close_offer_red.png"],
+        "threshold": [0.68, 0.68, 0.72],
+        "roi": [540, 80, 180, 260],
+        "action": "Click",
+        "post_delay": 2000,
+        "next": ["处理拍脸弹窗第3轮"],
+        "timeout": 1000
+    },
+    "点击拍脸遮罩空白区域第2次": {
+        "recognition": "DirectHit",
+        "action": "Click",
+        "target": [5, 500, 20, 100],
+        "post_delay": 3000,
+        "next": ["处理拍脸弹窗第3轮"]
+    },
+    "处理拍脸弹窗第3轮": {
+        "next": ["内城主界面左下特征", "识别并关闭拍脸弹窗第3次", "点击拍脸遮罩空白区域第3次"],
+        "timeout": 5000
+    },
+    "识别并关闭拍脸弹窗第3次": {
+    "attach": {"full_image_fallback": {"margin": 0.08}},
+        "recognition": "TemplateMatch",
+        "template": ["Common/Popup/popup_close_newspaper.png", "Common/Popup/popup_close_offer_blue.png", "Common/Popup/popup_close_offer_red.png"],
+        "threshold": [0.68, 0.68, 0.72],
+        "roi": [540, 80, 180, 260],
+        "action": "Click",
+        "post_delay": 2000,
+        "next": ["等待游戏主界面加载完成"],
+        "timeout": 1000
+    },
+    "点击拍脸遮罩空白区域第3次": {
+        "recognition": "DirectHit",
+        "action": "Click",
+        "target": [5, 500, 20, 100],
+        "post_delay": 3000,
+        "next": ["等待游戏主界面加载完成"]
+    },
+    "测试识别内城完整界面": {
+        "next": ["内城主界面左下特征"],
+        "timeout": 3000
+    }
+}

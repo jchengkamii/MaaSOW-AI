@@ -1,0 +1,64 @@
+{
+  "id": "newcomer-world",
+  "revision": "gm15-develop-2026-11",
+  "title": "从当前新手进度跑到解锁大世界",
+  "source_revisions": {
+    "design_export": "develop",
+    "client_main": "87da5dd06e",
+    "client_unity_test": "ef059692d8"
+  },
+  "sect_checkpoint": {
+    "prerequisite": "收复宗门的战斗和对白按当前引导推进；首次回到主城后 z_repair_base 引导点击主堡修复气泡。",
+    "evidence": "z_repair_base 的完成条件为 build_level_base_1。核对主堡升至 1 级或界面明确显示主堡已修复，结束在这里。"
+  },
+  "sources": {
+    "feature": "design/sheet_csv/develop/Feature/Feature@design.csv#world",
+    "condition": "design/sheet_csv/develop/Condition/ConditionData@design.csv#building_radar_1",
+    "intro": "design/sheet_csv/develop/GameGlobal/GameGlobal@column.csv#newhandlevel",
+    "guide": "design/sheet_csv/develop/Guide/TGuideGroup@design.csv",
+    "battle": "main/Project/Assets/GameScripts/GameLogic/Runtime/Modules/BattleSOW/BattleSOWModel.cs#GetNewbieBattle",
+    "choice": "main/Project/Assets/GameScripts/GameLogic/Runtime/Modules/GodSys/UI/UIGodSys_GodSys_MainView.cs#SetCallbacks",
+    "quests": "design/sheet_csv/develop/Quest/Quest@design.csv",
+    "chapters": "design/sheet_csv/develop/Quest/ChapterReward@design.csv",
+    "claim": "main/Project/Assets/GameScripts/GameLogic/Runtime/Modules/Task/TaskModel.cs#CanReceiveChapterTotalReward",
+    "building": "design/sheet_csv/develop/Building/Building@design.csv#building_radar",
+    "world": "main/Project/Assets/GameScripts/GameLogic/Runtime/Modules/Kingdom/KingdomModel.cs#EnterKingdom"
+  },
+  "milestones": [
+    {
+      "id": "tutorial",
+      "prerequisite": "已进入游戏。GM15 开发版的开场跑酷为 3001，后续关卡由当前引导触发。已打完的关不重打。",
+      "branch": "强引导优先跟随高亮或手指。跑酷结算有「跳过」且随后出现新引导可继续。仙缘/领悟天书先选场上任一普通卡片，核对选中态，再点接受。回城可能修主堡、灵池、山门、吐纳突破；3003/3002 跟画面。",
+      "evidence": "胜利或结算界面推进、该关状态改变，或回城后当前引导进入下一步。",
+      "sources": ["intro", "guide", "battle", "choice"]
+    },
+    {
+      "id": "city",
+      "prerequisite": "主城当前引导、任务前往或建筑面板能确认对象。主堡升 3 的配表前置是灵石矿 1 级。",
+      "branch": "按当前前置修复/建造/普通升级。建造中等待倒计时或点击明确免费的完成入口。战力或资源不足，优先从当前章节的可领免费奖励、正常建造或引导取得。",
+      "evidence": "同一建筑等级提升、修复按钮消失或对应任务成为可领取。点击开工和进入倒计时仅表示进行中。",
+      "sources": ["guide", "building", "quests"]
+    },
+    {
+      "id": "rewards",
+      "prerequisite": "章节条目显示可领取或完成可领。某些任务以领取前项奖励为解锁条件，例如修建灵石矿领奖后才解锁委任。",
+      "branch": "先领取当前已达成条目；只有章进度条目齐备才领取章节总奖。未达成条目使用前往追踪缺项。已领标记或进度不变时检查是否错点了总奖或其他页。",
+      "evidence": "原条目变为已领、奖品回执、解锁后续条目或进入下一章。",
+      "sources": ["quests", "chapters", "claim"]
+    },
+    {
+      "id": "radar",
+      "prerequisite": "当前版本由 Feature.world 检查执事堂（雷达）达到 1 级。配表中存在收复执事堂区域后才可建造的章节分支；具体入口及条件跟随现场。",
+      "branch": "未发现执事堂时按章任务或城内引导推进。看到修复/建造条件后按缺项回溯。已达 1 级直接试世界入口；强引导阻挡时按现场完成必要的首次执事堂调查/领奖，随后返回世界入口。",
+      "evidence": "执事堂达到 1 级、野外开放提示或玩家入口可用，只作为中间证据。",
+      "sources": ["feature", "condition", "quests", "building", "guide"]
+    },
+    {
+      "id": "world",
+      "prerequisite": "当前角色的世界入口可用，地图正常加载。",
+      "branch": "从主城 HUD 的世界入口或当前强引导进入野外。看到未解锁提示就回查条件；看到加载或教程遮挡就等待或按显示指引继续。到达后停止在世界地图。",
+      "evidence": "新鲜画面同时显示已渲染的野外地图和独立的世界 HUD 控件，例如回主城图标再加搜索、坐标、野外地标或队列。入口出现和解锁弹窗都不足以判定完成。",
+      "sources": ["feature", "guide", "world"]
+    }
+  ]
+}

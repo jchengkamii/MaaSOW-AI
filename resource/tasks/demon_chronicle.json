@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "demon_chronicle",
+  "name": "诛妖行纪自动挑战",
+  "group": "日常任务",
+  "description": "从已打开的诛妖行纪活动进入挑战。使用本地视觉读门、避障并横向移动；识别结算后继续挑战。",
+  "order": 78,
+  "default_checked": false,
+  "enabled": true,
+  "handler": "python",
+  "extension": "agent.custom.action.demon_chronicle.automation:run"
+}

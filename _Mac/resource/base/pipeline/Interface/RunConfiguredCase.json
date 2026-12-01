@@ -1,0 +1,62 @@
+{
+  "MXU执行外部用例": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "RunConfiguredCase",
+    "custom_action_param": {
+      "case_id": ""
+    }
+  },
+  "通用自动补体开关": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "玲儿集结队列1": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "玲儿集结队列2": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "玲儿集结队列3": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "玲儿集结队列4": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "伏虎出征队列1": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "伏虎出征队列2": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "伏虎出征队列3": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "伏虎出征队列4": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "貔貅出征队列1": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "貔貅出征队列2": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "貔貅出征队列3": {
+    "recognition": "DirectHit",
+    "enabled": false
+  },
+  "貔貅出征队列4": {
+    "recognition": "DirectHit",
+    "enabled": false
+  }
+}
